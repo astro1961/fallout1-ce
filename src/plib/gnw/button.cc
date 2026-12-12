@@ -463,7 +463,6 @@ int GNW_check_buttons(Window* w, int* keyCodePtr)
             }
         }
 
-        int v25 = last_button_winID;
         if (last_button_winID != -1 && last_button_winID != w->id) {
             Window* v26 = GNW_find(last_button_winID);
             if (v26 != NULL) {
@@ -511,7 +510,8 @@ int GNW_check_buttons(Window* w, int* keyCodePtr)
                                 break;
                             }
 
-                            if (button != w->hoveredButton && button != w->clickedButton) {
+                            if (button != w->hoveredButton && button != w->clickedButton
+                                && (mouseEvent & MOUSE_EVENT_ANY_BUTTON_REPEAT) != 0) {
                                 break;
                             }
 
@@ -661,7 +661,6 @@ int GNW_check_buttons(Window* w, int* keyCodePtr)
                 button_draw(button, w, button->normalImage, true, NULL, true);
             }
         } else if ((w->flags & WINDOW_FLAG_0x80) != 0) {
-            v25 |= mouseEvent << 8;
             if ((mouseEvent & MOUSE_EVENT_ANY_BUTTON_DOWN) != 0
                 && (mouseEvent & MOUSE_EVENT_ANY_BUTTON_REPEAT) == 0) {
                 win_drag(w->id);

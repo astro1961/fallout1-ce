@@ -53,6 +53,8 @@ static unsigned char* mouse_fptr = NULL;
 
 // 0x539DD0
 static double mouse_sensitivity = 1.0;
+static double mouse_remainder_x = 0.0;
+static double mouse_remainder_y = 0.0;
 
 // 0x539DDC
 static int last_buttons = 0;
@@ -497,9 +499,13 @@ void mouse_info()
         y = 0;
     }
 
-    // Adjust for mouse senstivity.
-    x = (int)(x * mouse_sensitivity);
-    y = (int)(y * mouse_sensitivity);
+    // Adjust for mouse sensitivity while preserving fractional remainder for smooth motion.
+    double scaledX = x * mouse_sensitivity + mouse_remainder_x;
+    double scaledY = y * mouse_sensitivity + mouse_remainder_y;
+    x = static_cast<int>(scaledX);
+    y = static_cast<int>(scaledY);
+    mouse_remainder_x = scaledX - x;
+    mouse_remainder_y = scaledY - y;
 
     if (vcr_state == VCR_STATE_PLAYING) {
         if (((vcr_terminate_flags & VCR_TERMINATE_ON_MOUSE_PRESS) != 0 && buttons != 0)
@@ -680,6 +686,8 @@ void mouse_get_position(int* x, int* y)
 // 0x4B528C
 void mouse_set_position(int x, int y)
 {
+    mouse_remainder_x = 0.0;
+    mouse_remainder_y = 0.0;
     mouse_x = x - mouse_hotx;
     mouse_y = y - mouse_hoty;
     raw_y = y - mouse_hoty;
@@ -797,8 +805,10 @@ bool mouse_is_disabled()
 // 0x4B54C4
 void mouse_set_sensitivity(double value)
 {
-    if (value > 0 && value < 2.0) {
+    if (value > 0.0 && value <= 2.5) {
         mouse_sensitivity = value;
+        mouse_remainder_x = 0.0;
+        mouse_remainder_y = 0.0;
     }
 }
 

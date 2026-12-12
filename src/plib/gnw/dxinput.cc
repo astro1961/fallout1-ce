@@ -1,6 +1,10 @@
 #include "plib/gnw/dxinput.h"
 
+#include <deque>
+
 namespace fallout {
+
+static constexpr size_t kMaxQueuedButtonStates = 64;
 
 static bool dxinput_mouse_init();
 static void dxinput_mouse_exit();
@@ -9,6 +13,8 @@ static void dxinput_keyboard_exit();
 
 static int gMouseWheelDeltaX = 0;
 static int gMouseWheelDeltaY = 0;
+static Uint32 gTrackedButtonMask = 0;
+static std::deque<Uint32> gQueuedButtonStates;
 
 // 0x4E0400
 bool dxinput_init()
@@ -37,6 +43,7 @@ err:
 // 0x4E0478
 void dxinput_exit()
 {
+    resetMouseButtons();
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
 }
 
@@ -55,15 +62,14 @@ bool dxinput_unacquire_mouse()
 // 0x4E053C
 bool dxinput_get_mouse_state(MouseData* mouseState)
 {
-    // CE: This function is sometimes called outside loops calling `get_input`
-    // and subsequently `GNW95_process_message`, so mouse events might not be
-    // handled by SDL yet.
-    //
-    // TODO: Move mouse events processing into `GNW95_process_message` and
-    // update mouse position manually.
     SDL_PumpEvents();
 
     Uint32 buttons = SDL_GetRelativeMouseState(&(mouseState->x), &(mouseState->y));
+    if (!gQueuedButtonStates.empty()) {
+        buttons = gQueuedButtonStates.front();
+        gQueuedButtonStates.pop_front();
+    }
+
     mouseState->buttons[0] = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
     mouseState->buttons[1] = (buttons & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0;
     mouseState->wheelX = gMouseWheelDeltaX;
@@ -97,18 +103,21 @@ bool dxinput_flush_keyboard_buffer()
 // 0x4E0650
 bool dxinput_read_keyboard_buffer(KeyboardData* keyboardData)
 {
+    (void)keyboardData;
     return true;
 }
 
 // 0x4E070C
 bool dxinput_mouse_init()
 {
+    resetMouseButtons();
     return SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
 }
 
 // 0x4E078C
 void dxinput_mouse_exit()
 {
+    resetMouseButtons();
 }
 
 // 0x4E07B8
@@ -122,12 +131,41 @@ void dxinput_keyboard_exit()
 {
 }
 
+void resetMouseButtons()
+{
+    gTrackedButtonMask = 0;
+    gQueuedButtonStates.clear();
+    gMouseWheelDeltaX = 0;
+    gMouseWheelDeltaY = 0;
+}
+
 void handleMouseEvent(SDL_Event* event)
 {
-    // Mouse movement and buttons are accumulated in SDL itself and will be
-    // processed later in `mouseDeviceGetData` via `SDL_GetRelativeMouseState`.
+    if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP) {
+        if (event->button.which == SDL_TOUCH_MOUSEID) {
+            return;
+        }
 
-    if (event->type == SDL_MOUSEWHEEL) {
+        Uint32 mask = 0;
+        if (event->button.button == SDL_BUTTON_LEFT) {
+            mask = SDL_BUTTON(SDL_BUTTON_LEFT);
+        } else if (event->button.button == SDL_BUTTON_RIGHT) {
+            mask = SDL_BUTTON(SDL_BUTTON_RIGHT);
+        } else {
+            return;
+        }
+
+        Uint32 next = (event->type == SDL_MOUSEBUTTONDOWN)
+            ? (gTrackedButtonMask | mask)
+            : (gTrackedButtonMask & ~mask);
+        if (next != gTrackedButtonMask) {
+            gTrackedButtonMask = next;
+            if (gQueuedButtonStates.size() >= kMaxQueuedButtonStates) {
+                gQueuedButtonStates.pop_front();
+            }
+            gQueuedButtonStates.push_back(next);
+        }
+    } else if (event->type == SDL_MOUSEWHEEL) {
         gMouseWheelDeltaX += event->wheel.x;
         gMouseWheelDeltaY += event->wheel.y;
     }

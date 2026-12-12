@@ -512,7 +512,7 @@ int win_center_str(int win, char* string, int y, int a4)
 // 0x4A25A4
 static void showRegion(UpdateRegion* updateRegion)
 {
-    float value;
+    float value = 0.0f;
     char stringBuffer[80];
 
     switch (updateRegion->type & 0xFF) {

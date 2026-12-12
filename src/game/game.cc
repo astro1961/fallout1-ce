@@ -168,10 +168,13 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
             }
 
             int scaleValue;
-            if (config_get_value(&resolutionConfig, "MAIN", "SCALE_2X", &scaleValue)) {
-                video_options.scale = scaleValue + 1;
-                video_options.width /= video_options.scale;
-                video_options.height /= video_options.scale;
+            if (config_get_value(&resolutionConfig, "MAIN", "SCALE_2X", &scaleValue) && scaleValue > 0) {
+                int candidateScale = scaleValue + 1;
+                if (video_options.width / candidateScale >= 640 && video_options.height / candidateScale >= 480) {
+                    video_options.scale = candidateScale;
+                    video_options.width /= video_options.scale;
+                    video_options.height /= video_options.scale;
+                }
             }
         }
         config_exit(&resolutionConfig);

@@ -445,8 +445,9 @@ int mouseSetFrame(char* fileName, int a2)
         animatedData->field_20 = 1;
     }
 
-    int width;
-    int height;
+    int width = 0;
+    int height = 0;
+    int loadedFrames = 0;
     for (int index = 0; index < v3; index++) {
         string[0] = '\0';
         db_fgets(string, sizeof(string), stream);
@@ -459,25 +460,34 @@ int mouseSetFrame(char* fileName, int a2)
         char* sep = strchr(string, ' ');
         if (sep == NULL) {
             debug_printf("Bad line %s in %s\n", string, fileName);
-            // FIXME: Leaking stream.
+            db_fclose(stream);
             return false;
         }
 
         *sep = '\0';
 
-        int v5;
-        int v6;
+        int v5 = 0;
+        int v6 = 0;
         sscanf(sep + 1, "%d %d", &v5, &v6);
 
         animatedData->field_4[index] = loadRawDataFile(mouseNameMangler(string), &width, &height);
+        if (animatedData->field_4[index] == NULL || width <= 0 || height <= 0) {
+            db_fclose(stream);
+            return false;
+        }
         animatedData->field_0[index] = (unsigned char*)mymalloc(width * height, __FILE__, __LINE__); // "..\\int\\MOUSEMGR.C", 390
         memcpy(animatedData->field_0[index], animatedData->field_4[index], width * height);
         datafileConvertData(animatedData->field_0[index], datafileGetPalette(), width, height);
         animatedData->field_8[index] = v5;
         animatedData->field_C[index] = v6;
+        loadedFrames++;
     }
 
     db_fclose(stream);
+
+    if (loadedFrames == 0) {
+        return false;
+    }
 
     animatedData->width = width;
     animatedData->height = height;
@@ -615,6 +625,7 @@ bool mouseSetMousePointer(char* fileName)
     string[0] = '\0';
     db_fgets(string, sizeof(string) - 1, stream);
     if (string[0] == '\0') {
+        db_fclose(stream);
         return false;
     }
 
@@ -625,14 +636,15 @@ bool mouseSetMousePointer(char* fileName)
     } else {
         // NOTE: Uninline.
         char* sep = strchr(string, ' ');
-        if (sep != NULL) {
-            return 0;
+        if (sep == NULL) {
+            db_fclose(stream);
+            return false;
         }
 
         *sep = '\0';
 
-        int v3;
-        int v4;
+        int v3 = 0;
+        int v4 = 0;
         sscanf(sep + 1, "%d %d", &v3, &v4);
 
         db_fclose(stream);

@@ -1127,6 +1127,7 @@ void GNW95_process_message()
                 audioEngineResume();
                 break;
             case SDL_WINDOWEVENT_FOCUS_LOST:
+                resetMouseButtons();
                 GNW95_isActive = false;
                 audioEnginePause();
                 break;

@@ -2203,52 +2203,56 @@ bool windowAddButtonTextWithOffsets(const char* buttonName, const char* text, in
         if (compat_stricmp(managedButton->name, buttonName) == 0) {
             int normalImageHeight = text_height() + 1;
             int normalImageWidth = text_width(text) + 1;
+            if (normalImageWidth <= 0 || normalImageHeight <= 0) {
+                return false;
+            }
             unsigned char* buffer = (unsigned char*)mymalloc(normalImageHeight * normalImageWidth, __FILE__, __LINE__); // "..\int\WINDOW.C", 2016
+            if (buffer == NULL) {
+                return false;
+            }
 
             int normalImageX = (managedButton->width - normalImageWidth) / 2 + normalImageOffsetX;
             int normalImageY = (managedButton->height - normalImageHeight) / 2 + normalImageOffsetY;
 
             if (normalImageX < 0) {
-                normalImageWidth -= normalImageX;
+                normalImageWidth += normalImageX;
                 normalImageX = 0;
             }
 
-            if (normalImageX + normalImageWidth >= managedButton->width) {
+            if (normalImageX + normalImageWidth > managedButton->width) {
                 normalImageWidth = managedButton->width - normalImageX;
             }
 
             if (normalImageY < 0) {
-                normalImageHeight -= normalImageY;
+                normalImageHeight += normalImageY;
                 normalImageY = 0;
             }
 
-            if (normalImageY + normalImageHeight >= managedButton->height) {
+            if (normalImageY + normalImageHeight > managedButton->height) {
                 normalImageHeight = managedButton->height - normalImageY;
             }
 
-            if (managedButton->normal != NULL) {
+            if (managedButton->normal != NULL && normalImageWidth > 0 && normalImageHeight > 0) {
                 buf_to_buf(managedButton->normal + managedButton->width * normalImageY + normalImageX,
                     normalImageWidth,
                     normalImageHeight,
                     managedButton->width,
                     buffer,
                     normalImageWidth);
-            } else {
-                memset(buffer, 0, normalImageHeight * normalImageWidth);
+
+                text_to_buf(buffer,
+                    text,
+                    normalImageWidth,
+                    normalImageWidth,
+                    windowGetTextColor() + windowGetTextFlags());
+
+                trans_buf_to_buf(buffer,
+                    normalImageWidth,
+                    normalImageHeight,
+                    normalImageWidth,
+                    managedButton->normal + managedButton->width * normalImageY + normalImageX,
+                    managedButton->width);
             }
-
-            text_to_buf(buffer,
-                text,
-                normalImageWidth,
-                normalImageWidth,
-                windowGetTextColor() + windowGetTextFlags());
-
-            trans_buf_to_buf(buffer,
-                normalImageWidth,
-                normalImageHeight,
-                normalImageWidth,
-                managedButton->normal + managedButton->width * normalImageY + normalImageX,
-                managedButton->width);
 
             int pressedImageWidth = text_width(text) + 1;
             int pressedImageHeight = text_height() + 1;
@@ -2257,46 +2261,44 @@ bool windowAddButtonTextWithOffsets(const char* buttonName, const char* text, in
             int pressedImageY = (managedButton->height - pressedImageHeight) / 2 + pressedImageOffsetY;
 
             if (pressedImageX < 0) {
-                pressedImageWidth -= pressedImageX;
+                pressedImageWidth += pressedImageX;
                 pressedImageX = 0;
             }
 
-            if (pressedImageX + pressedImageWidth >= managedButton->width) {
+            if (pressedImageX + pressedImageWidth > managedButton->width) {
                 pressedImageWidth = managedButton->width - pressedImageX;
             }
 
             if (pressedImageY < 0) {
-                pressedImageHeight -= pressedImageY;
+                pressedImageHeight += pressedImageY;
                 pressedImageY = 0;
             }
 
-            if (pressedImageY + pressedImageHeight >= managedButton->height) {
+            if (pressedImageY + pressedImageHeight > managedButton->height) {
                 pressedImageHeight = managedButton->height - pressedImageY;
             }
 
-            if (managedButton->pressed != NULL) {
+            if (managedButton->pressed != NULL && pressedImageWidth > 0 && pressedImageHeight > 0) {
                 buf_to_buf(managedButton->pressed + managedButton->width * pressedImageY + pressedImageX,
                     pressedImageWidth,
                     pressedImageHeight,
                     managedButton->width,
                     buffer,
                     pressedImageWidth);
-            } else {
-                memset(buffer, 0, pressedImageHeight * pressedImageWidth);
+
+                text_to_buf(buffer,
+                    text,
+                    pressedImageWidth,
+                    pressedImageWidth,
+                    windowGetTextColor() + windowGetTextFlags());
+
+                trans_buf_to_buf(buffer,
+                    pressedImageWidth,
+                    pressedImageHeight,
+                    pressedImageWidth,
+                    managedButton->pressed + managedButton->width * pressedImageY + pressedImageX,
+                    managedButton->width);
             }
-
-            text_to_buf(buffer,
-                text,
-                pressedImageWidth,
-                pressedImageWidth,
-                windowGetTextColor() + windowGetTextFlags());
-
-            trans_buf_to_buf(buffer,
-                pressedImageWidth,
-                normalImageHeight,
-                normalImageWidth,
-                managedButton->pressed + managedButton->width * pressedImageY + pressedImageX,
-                managedButton->width);
 
             myfree(buffer, __FILE__, __LINE__); // "..\int\WINDOW.C", 2084
 
