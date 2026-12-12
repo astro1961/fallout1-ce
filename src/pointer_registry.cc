@@ -1,5 +1,7 @@
 #include "pointer_registry.h"
 
+#include <limits.h>
+
 namespace fallout {
 
 PointerRegistry* PointerRegistry::shared()
@@ -17,17 +19,31 @@ PointerRegistry::PointerRegistry()
 int PointerRegistry::store(void* ptr)
 {
     if (ptr == nullptr) return 0;
-    int ref = _next++;
-    _map[ref] = ptr;
+
+    int ref = 0;
+    do {
+        if (_next == 0 || _next > static_cast<unsigned int>(INT_MAX)) {
+            _next = 1;
+        }
+        ref = static_cast<int>(_next++);
+    } while (_map.find(ref) != _map.end());
+
+    _map.emplace(ref, ptr);
     return ref;
 }
 
 void* PointerRegistry::fetch(int ref, bool remove)
 {
     if (ref == 0) return nullptr;
-    void* ptr = _map[ref];
+
+    auto it = _map.find(ref);
+    if (it == _map.end()) {
+        return nullptr;
+    }
+
+    void* ptr = it->second;
     if (remove) {
-        _map.erase(ref);
+        _map.erase(it);
     }
     return ptr;
 }

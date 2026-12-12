@@ -1,5 +1,7 @@
 #include "plib/gnw/memory.h"
 
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,10 +12,10 @@
 namespace fallout {
 
 // A special value that denotes a beginning of a memory block data.
-#define MEMORY_BLOCK_HEADER_GUARD 0xFEEDFACE
+#define MEMORY_BLOCK_HEADER_GUARD 0xFEEDFACEu
 
 // A special value that denotes an ending of a memory block data.
-#define MEMORY_BLOCK_FOOTER_GUARD 0xBEEFCAFE
+#define MEMORY_BLOCK_FOOTER_GUARD 0xBEEFCAFEu
 
 // A header of a memory block.
 typedef struct MemoryBlockHeader {
@@ -21,14 +23,29 @@ typedef struct MemoryBlockHeader {
     size_t size;
 
     // See `MEMORY_BLOCK_HEADER_GUARD`.
-    int guard;
+    uint32_t guard;
 } MemoryBlockHeader;
 
 // A footer of a memory block.
 typedef struct MemoryBlockFooter {
     // See `MEMORY_BLOCK_FOOTER_GUARD`.
-    int guard;
+    uint32_t guard;
 } MemoryBlockFooter;
+
+static constexpr size_t kBlockOverhead = sizeof(MemoryBlockHeader) + sizeof(MemoryBlockFooter);
+static constexpr size_t kBlockAlignment = alignof(MemoryBlockFooter);
+
+static bool calc_block_size(size_t requestedSize, size_t* outBlockSize)
+{
+    if (requestedSize > SIZE_MAX - kBlockOverhead - (kBlockAlignment - 1)) {
+        return false;
+    }
+
+    size_t total = requestedSize + kBlockOverhead;
+    total = (total + (kBlockAlignment - 1)) & ~(kBlockAlignment - 1);
+    *outBlockSize = total;
+    return true;
+}
 
 static void* my_malloc(size_t size);
 static void* my_realloc(void* ptr, size_t size);
@@ -62,8 +79,11 @@ char* mem_strdup(const char* string)
 {
     char* copy = NULL;
     if (string != NULL) {
-        copy = (char*)p_malloc(strlen(string) + 1);
-        strcpy(copy, string);
+        size_t len = strlen(string) + 1;
+        copy = (char*)p_malloc(len);
+        if (copy != NULL) {
+            memcpy(copy, string, len);
+        }
     }
     return copy;
 }
@@ -80,20 +100,22 @@ static void* my_malloc(size_t size)
     void* ptr = NULL;
 
     if (size != 0) {
-        size += sizeof(MemoryBlockHeader) + sizeof(MemoryBlockFooter);
-        size += sizeof(int) - size % sizeof(int);
+        size_t blockSize = 0;
+        if (!calc_block_size(size, &blockSize)) {
+            return NULL;
+        }
 
-        unsigned char* block = (unsigned char*)malloc(size);
+        unsigned char* block = (unsigned char*)malloc(blockSize);
         if (block != NULL) {
             // NOTE: Uninline.
-            ptr = mem_prep_block(block, size);
+            ptr = mem_prep_block(block, blockSize);
 
             num_blocks++;
             if (num_blocks > max_blocks) {
                 max_blocks = num_blocks;
             }
 
-            mem_allocated += size;
+            mem_allocated += blockSize;
             if (mem_allocated > max_allocated) {
                 max_allocated = mem_allocated;
             }
@@ -113,38 +135,38 @@ void* mem_realloc(void* ptr, size_t size)
 static void* my_realloc(void* ptr, size_t size)
 {
     if (ptr != NULL) {
+        if (size == 0) {
+            my_free(ptr);
+            return NULL;
+        }
+
         unsigned char* block = (unsigned char*)ptr - sizeof(MemoryBlockHeader);
 
         MemoryBlockHeader* header = (MemoryBlockHeader*)block;
         size_t oldSize = header->size;
 
-        mem_allocated -= oldSize;
-
         mem_check_block(block);
 
-        if (size != 0) {
-            size += sizeof(MemoryBlockHeader) + sizeof(MemoryBlockFooter);
-            size += sizeof(int) - size % sizeof(int);
+        size_t blockSize = 0;
+        if (!calc_block_size(size, &blockSize)) {
+            debug_printf("%s,%u: ", __FILE__, __LINE__);
+            debug_printf("Realloc failure.\n");
+            return NULL;
         }
 
-        unsigned char* newBlock = (unsigned char*)realloc(block, size);
+        unsigned char* newBlock = (unsigned char*)realloc(block, blockSize);
         if (newBlock != NULL) {
-            mem_allocated += size;
+            mem_allocated -= oldSize;
+            mem_allocated += blockSize;
             if (mem_allocated > max_allocated) {
                 max_allocated = mem_allocated;
             }
 
             // NOTE: Uninline.
-            ptr = mem_prep_block(newBlock, size);
+            ptr = mem_prep_block(newBlock, blockSize);
         } else {
-            if (size != 0) {
-                mem_allocated += oldSize;
-
-                debug_printf("%s,%u: ", __FILE__, __LINE__); // "Memory.c", 195
-                debug_printf("Realloc failure.\n");
-            } else {
-                num_blocks--;
-            }
+            debug_printf("%s,%u: ", __FILE__, __LINE__); // "Memory.c", 195
+            debug_printf("Realloc failure.\n");
             ptr = NULL;
         }
     } else {
@@ -180,8 +202,8 @@ static void my_free(void* ptr)
 void mem_check()
 {
     if (p_malloc == my_malloc) {
-        debug_printf("Current memory allocated: %6d blocks, %9u bytes total\n", num_blocks, mem_allocated);
-        debug_printf("Max memory allocated:     %6d blocks, %9u bytes total\n", max_blocks, max_allocated);
+        debug_printf("Current memory allocated: %6d blocks, %9zu bytes total\n", num_blocks, mem_allocated);
+        debug_printf("Max memory allocated:     %6d blocks, %9zu bytes total\n", max_blocks, max_allocated);
     }
 }
 
@@ -220,6 +242,11 @@ static void mem_check_block(void* block)
     header = (MemoryBlockHeader*)block;
     if (header->guard != MEMORY_BLOCK_HEADER_GUARD) {
         debug_printf("Memory header stomped.\n");
+    }
+
+    if (header->size < kBlockOverhead) {
+        debug_printf("Memory size corrupted.\n");
+        return;
     }
 
     footer = (MemoryBlockFooter*)((unsigned char*)block + header->size - sizeof(MemoryBlockFooter));

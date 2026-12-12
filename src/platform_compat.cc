@@ -1,5 +1,6 @@
 #include "platform_compat.h"
 
+#include <string>
 #include <string.h>
 
 #ifdef _WIN32
@@ -70,7 +71,7 @@ void compat_splitpath(const char* path, char* drive, char* dir, char* fname, cha
         if (driveSize > COMPAT_MAX_DRIVE - 1) {
             driveSize = COMPAT_MAX_DRIVE - 1;
         }
-        strncpy(drive, path, driveSize);
+        strncpy(drive, driveStart, driveSize);
         drive[driveSize] = '\0';
     }
 
@@ -82,6 +83,7 @@ void compat_splitpath(const char* path, char* drive, char* dir, char* fname, cha
     while (*end != '\0') {
         if (*end == '/') {
             fnameStart = end + 1;
+            extStart = NULL;
         } else if (*end == '.') {
             extStart = end;
         }
@@ -97,7 +99,7 @@ void compat_splitpath(const char* path, char* drive, char* dir, char* fname, cha
         if (dirSize > COMPAT_MAX_DIR - 1) {
             dirSize = COMPAT_MAX_DIR - 1;
         }
-        strncpy(dir, path, dirSize);
+        strncpy(dir, dirStart, dirSize);
         dir[dirSize] = '\0';
     }
 
@@ -209,7 +211,9 @@ long compat_tell(int fd)
 long compat_filelength(int fd)
 {
     long originalOffset = lseek(fd, 0, SEEK_CUR);
-    lseek(fd, 0, SEEK_SET);
+    if (originalOffset == -1) {
+        return -1;
+    }
     long filesize = lseek(fd, 0, SEEK_END);
     lseek(fd, originalOffset, SEEK_SET);
     return filesize;
@@ -217,15 +221,18 @@ long compat_filelength(int fd)
 
 int compat_mkdir(const char* path)
 {
-    char nativePath[COMPAT_MAX_PATH];
-    strcpy(nativePath, path);
-    compat_windows_path_to_native(nativePath);
-    compat_resolve_path(nativePath);
+    if (path == NULL) {
+        return -1;
+    }
+
+    std::string nativePath(path);
+    compat_windows_path_to_native(nativePath.data());
+    compat_resolve_path(nativePath.data());
 
 #ifdef _WIN32
-    return mkdir(nativePath);
+    return mkdir(nativePath.c_str());
 #else
-    return mkdir(nativePath, 0755);
+    return mkdir(nativePath.c_str(), 0755);
 #endif
 }
 
@@ -242,35 +249,43 @@ unsigned int compat_timeGetTime()
 
 FILE* compat_fopen(const char* path, const char* mode)
 {
-    char nativePath[COMPAT_MAX_PATH];
-    strcpy(nativePath, path);
-    compat_windows_path_to_native(nativePath);
-    compat_resolve_path(nativePath);
-    return fopen(nativePath, mode);
+    if (path == NULL || mode == NULL) {
+        return NULL;
+    }
+
+    std::string nativePath(path);
+    compat_windows_path_to_native(nativePath.data());
+    compat_resolve_path(nativePath.data());
+    return fopen(nativePath.c_str(), mode);
 }
 
 int compat_remove(const char* path)
 {
-    char nativePath[COMPAT_MAX_PATH];
-    strcpy(nativePath, path);
-    compat_windows_path_to_native(nativePath);
-    compat_resolve_path(nativePath);
-    return remove(nativePath);
+    if (path == NULL) {
+        return -1;
+    }
+
+    std::string nativePath(path);
+    compat_windows_path_to_native(nativePath.data());
+    compat_resolve_path(nativePath.data());
+    return remove(nativePath.c_str());
 }
 
 int compat_rename(const char* oldFileName, const char* newFileName)
 {
-    char nativeOldFileName[COMPAT_MAX_PATH];
-    strcpy(nativeOldFileName, oldFileName);
-    compat_windows_path_to_native(nativeOldFileName);
-    compat_resolve_path(nativeOldFileName);
+    if (oldFileName == NULL || newFileName == NULL) {
+        return -1;
+    }
 
-    char nativeNewFileName[COMPAT_MAX_PATH];
-    strcpy(nativeNewFileName, newFileName);
-    compat_windows_path_to_native(nativeNewFileName);
-    compat_resolve_path(nativeNewFileName);
+    std::string nativeOldFileName(oldFileName);
+    compat_windows_path_to_native(nativeOldFileName.data());
+    compat_resolve_path(nativeOldFileName.data());
 
-    return rename(nativeOldFileName, nativeNewFileName);
+    std::string nativeNewFileName(newFileName);
+    compat_windows_path_to_native(nativeNewFileName.data());
+    compat_resolve_path(nativeNewFileName.data());
+
+    return rename(nativeOldFileName.c_str(), nativeNewFileName.c_str());
 }
 
 void compat_windows_path_to_native(char* path)
@@ -289,6 +304,15 @@ void compat_windows_path_to_native(char* path)
 void compat_resolve_path(char* path)
 {
 #ifndef _WIN32
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+
+    // Fast path: avoid scanning directories when exact-case path already exists.
+    if (access(path, F_OK) == 0) {
+        return;
+    }
+
     char* pch = path;
 
     DIR* dir;
@@ -300,6 +324,15 @@ void compat_resolve_path(char* path)
     }
 
     while (dir != NULL) {
+        while (*pch == '/') {
+            pch++;
+        }
+
+        if (*pch == '\0') {
+            closedir(dir);
+            break;
+        }
+
         char* sep = strchr(pch, '/');
         size_t length;
         if (sep != NULL) {
@@ -313,7 +346,7 @@ void compat_resolve_path(char* path)
         struct dirent* entry = readdir(dir);
         while (entry != NULL) {
             if (strlen(entry->d_name) == length && compat_strnicmp(pch, entry->d_name, length) == 0) {
-                strncpy(pch, entry->d_name, length);
+                memcpy(pch, entry->d_name, length);
                 found = true;
                 break;
             }
@@ -349,8 +382,16 @@ char* compat_strdup(const char* string)
 // fileno defined.
 long getFileSize(FILE* stream)
 {
+    if (stream == NULL) {
+        return -1;
+    }
     long originalOffset = ftell(stream);
-    fseek(stream, 0, SEEK_END);
+    if (originalOffset == -1) {
+        return -1;
+    }
+    if (fseek(stream, 0, SEEK_END) != 0) {
+        return -1;
+    }
     long filesize = ftell(stream);
     fseek(stream, originalOffset, SEEK_SET);
     return filesize;

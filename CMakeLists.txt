@@ -378,3 +378,21 @@ if(APPLE)
 
     include(CPack)
 endif()
+
+option(BUILD_TESTING "Build unit tests" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+
+    add_executable(memory_test tests/memory_test.cc src/plib/gnw/memory.cc)
+    target_include_directories(memory_test PRIVATE src)
+    add_test(NAME memory COMMAND memory_test)
+
+    add_executable(pointer_registry_test tests/pointer_registry_test.cc src/pointer_registry.cc)
+    target_include_directories(pointer_registry_test PRIVATE src)
+    add_test(NAME pointer_registry COMMAND pointer_registry_test)
+
+    add_executable(platform_compat_test tests/platform_compat_test.cc src/platform_compat.cc)
+    target_include_directories(platform_compat_test PRIVATE src ${SDL2_INCLUDE_DIRS})
+    target_link_libraries(platform_compat_test PRIVATE ${SDL2_LIBRARIES})
+    add_test(NAME platform_compat COMMAND platform_compat_test)
+endif()

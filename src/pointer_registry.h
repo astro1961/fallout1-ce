@@ -16,7 +16,7 @@ public:
 
 private:
     std::unordered_map<int, void*> _map;
-    int _next;
+    unsigned int _next;
 };
 
 int ptrToInt(void* ptr);
