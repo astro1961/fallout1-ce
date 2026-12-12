@@ -1516,6 +1516,7 @@ static void op_attack(Program* program)
         if ((combatData->maneuver & CRITTER_MANEUVER_ENGAGING) == 0) {
             combatData->maneuver |= CRITTER_MANEUVER_ENGAGING;
             combatData->whoHitMe = target;
+            combatData->whoHitMeCid = (target != NULL) ? target->cid : -1;
         }
     } else {
         STRUCT_664980 attack;
@@ -2054,9 +2055,6 @@ static void op_critter_damage(Program* program)
     }
 
     Object* self = scr_find_obj_from_program(program);
-    if (object->data.critter.combat.whoHitMeCid == -1) {
-        object->data.critter.combat.whoHitMe = NULL;
-    }
 
     bool animate = (damageTypeWithFlags & 0x200) == 0;
     bool bypassArmor = (damageTypeWithFlags & 0x100) != 0;
@@ -3726,6 +3724,7 @@ static void op_attack_setup(Program* program)
             if ((attacker->data.critter.combat.maneuver & CRITTER_MANEUVER_ENGAGING) == 0) {
                 attacker->data.critter.combat.maneuver |= CRITTER_MANEUVER_ENGAGING;
                 attacker->data.critter.combat.whoHitMe = defender;
+                attacker->data.critter.combat.whoHitMeCid = (defender != NULL) ? defender->cid : -1;
             }
         } else {
             STRUCT_664980 attack;
@@ -4062,6 +4061,7 @@ static void op_critter_stop_attacking(Program* program)
 
     critter->data.critter.combat.maneuver |= CRITTER_MANEUVER_DISENGAGING;
     critter->data.critter.combat.whoHitMe = NULL;
+    critter->data.critter.combat.whoHitMeCid = -1;
 }
 
 // 0x4525B8

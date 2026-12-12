@@ -430,4 +430,8 @@ if(BUILD_TESTING)
     target_include_directories(interpreter_test PRIVATE src ${SDL2_INCLUDE_DIRS})
     target_link_libraries(interpreter_test PRIVATE fpattern::fpattern ${SDL2_LIBRARIES})
     add_test(NAME interpreter COMMAND interpreter_test)
+
+    add_executable(game_compat_test tests/game_compat_test.cc)
+    target_include_directories(game_compat_test PRIVATE src)
+    add_test(NAME game_compat COMMAND game_compat_test)
 endif()

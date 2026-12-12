@@ -763,7 +763,7 @@ int scripts_clear_combat_requests(Script* script)
 // 0x492250
 int scripts_check_state()
 {
-    WorldMapContext ctx;
+    WorldMapContext ctx = {};
 
     if (scriptState.requests == 0) {
         return 0;
@@ -1691,6 +1691,9 @@ int scr_save(DB_FILE* stream)
                 Script* script = &(scriptExtent->scripts[index]);
 
                 lastScriptExtent = scriptList->tail;
+                if (lastScriptExtent == NULL) {
+                    break;
+                }
                 if ((script->scr_flags & SCRIPT_FLAG_0x08) != 0) {
                     scriptCount--;
 

@@ -63,6 +63,7 @@ static int ai_called_shot(Object* critter, Object* target, int hit_mode);
 static int ai_attack(Object* critter, Object* target, int hit_mode);
 static int ai_try_attack(Object* critter, Object* target);
 static int ai_print_msg(Object* critter, int type);
+static int ai_print_msg_callback(void* critter, void* type);
 static int combatai_rating(Object* obj);
 static int combatai_load_messages();
 static int combatai_unload_messages();
@@ -533,7 +534,7 @@ static int ai_find_attackers(Object* critter, Object** a2, Object** a3, Object**
         *a3 = NULL;
     }
 
-    if (*a4 != NULL) {
+    if (a4 != NULL) {
         *a4 = NULL;
     }
 
@@ -943,7 +944,7 @@ static int ai_called_shot(Object* critter, Object* target, int hit_mode)
 {
     AiPacket* ai;
     int hit_location;
-    int min_intelligence;
+    int min_intelligence = 5;
     int to_hit;
     int combat_difficulty;
 
@@ -1336,12 +1337,6 @@ int combatai_switch_team(Object* critter, int team)
 
     critter->data.critter.combat.team = team;
 
-    if (critter->data.critter.combat.whoHitMeCid == -1) {
-        critter_set_who_hit_me(critter, NULL);
-        debug_printf("\nError: CombatData found with invalid who_hit_me!");
-        return -1;
-    }
-
     who_hit_me = critter->data.critter.combat.whoHitMe;
     if (who_hit_me != NULL) {
         if (who_hit_me->data.critter.combat.team == team) {
@@ -1451,8 +1446,12 @@ int combatai_msg(Object* critter, Attack* attack, int type, int delay)
     debug_printf("%s said message %d\n", object_name(critter), messageListItem.num);
     strcpy(string, messageListItem.text);
 
-    // TODO: Get rid of casts.
-    return register_object_call(critter, (void*)type, (AnimationCallback*)ai_print_msg, delay);
+    return register_object_call(critter, reinterpret_cast<void*>(static_cast<intptr_t>(type)), ai_print_msg_callback, delay);
+}
+
+static int ai_print_msg_callback(void* critter, void* type)
+{
+    return ai_print_msg(static_cast<Object*>(critter), static_cast<int>(reinterpret_cast<intptr_t>(type)));
 }
 
 // 0x4260B0

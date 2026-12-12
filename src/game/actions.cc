@@ -40,6 +40,8 @@ static int pick_death(Object* attacker, Object* defender, int damage, int damage
 static int check_death(Object* obj, int anim, int minViolenceLevel, bool isFallingBack);
 static int internal_destroy(Object* a1, Object* a2);
 static int show_death(Object* obj, int anim);
+static int show_death_callback(void* obj, void* anim);
+static int obj_use_skill_on_callback(void* a1, void* a2, void* skill);
 static int action_melee(Attack* attack, int a2);
 static int action_ranged(Attack* attack, int a2);
 static int is_next_to(Object* a1, Object* a2);
@@ -390,9 +392,18 @@ void show_damage_to_object(Object* defender, int damage, int flags, Object* weap
     }
 
     if ((flags & DAM_DEAD) != 0) {
-        // TODO: Get rid of casts.
-        register_object_must_call(defender, (void*)anim, (AnimationCallback*)show_death, -1);
+        register_object_must_call(defender, reinterpret_cast<void*>(static_cast<intptr_t>(anim)), show_death_callback, -1);
     }
+}
+
+static int show_death_callback(void* obj, void* anim)
+{
+    return show_death(static_cast<Object*>(obj), static_cast<int>(reinterpret_cast<intptr_t>(anim)));
+}
+
+static int obj_use_skill_on_callback(void* a1, void* a2, void* skill)
+{
+    return obj_use_skill_on(static_cast<Object*>(a1), static_cast<Object*>(a2), static_cast<int>(reinterpret_cast<intptr_t>(skill)));
 }
 
 // 0x410D50
@@ -993,7 +1004,7 @@ static int action_climb_ladder(Object* a1, Object* a2)
 // 0x411DA8
 int a_use_obj(Object* a1, Object* a2, Object* a3)
 {
-    Proto* scenery_proto;
+    Proto* scenery_proto = NULL;
     int scenery_type = -1;
     int anim_request_options;
     int action_points;
@@ -1051,7 +1062,7 @@ int a_use_obj(Object* a1, Object* a2, Object* a3)
 
     if (FID_TYPE(a2->fid) == OBJ_TYPE_CRITTER && critter_is_prone(a2)) {
         anim = ANIM_MAGIC_HANDS_GROUND;
-    } else if (FID_TYPE(a2->fid) == OBJ_TYPE_SCENERY && (scenery_proto->scenery.extendedFlags & 0x01) != 0) {
+    } else if (FID_TYPE(a2->fid) == OBJ_TYPE_SCENERY && scenery_proto != NULL && (scenery_proto->scenery.extendedFlags & 0x01) != 0) {
         anim = ANIM_MAGIC_HANDS_GROUND;
     } else {
         anim = ANIM_MAGIC_HANDS_MIDDLE;
@@ -1368,8 +1379,7 @@ int action_use_skill_on(Object* a1, Object* a2, int skill)
     }
 
     register_object_animate(a1, anim, -1);
-    // TODO: Get rid of casts.
-    register_object_call3(a1, a2, (void*)skill, (AnimationCallback3*)obj_use_skill_on, -1);
+    register_object_call3(a1, a2, reinterpret_cast<void*>(static_cast<intptr_t>(skill)), obj_use_skill_on_callback, -1);
     return register_end();
 }
 
@@ -1378,7 +1388,7 @@ Object* pick_object(int objectType, bool a2)
 {
     Object* foundObject;
     int mouseEvent;
-    int keyCode;
+    int keyCode = 0;
 
     foundObject = NULL;
 
@@ -1704,8 +1714,8 @@ static int report_explosion(Attack* attack, Object* a2)
         mainTargetWasDead = false;
     }
 
-    bool extrasWasDead[6];
-    for (int index = 0; index < attack->extrasLength; index++) {
+    bool extrasWasDead[6] = {};
+    for (int index = 0; index < attack->extrasLength && index < 6; index++) {
         extrasWasDead[index] = (attack->extras[index]->data.critter.combat.results & DAM_DEAD) != 0;
     }
 

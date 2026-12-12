@@ -2176,7 +2176,7 @@ static void perform_drug_effect(Object* critter, int* stats, int* mods, bool isI
 
         v10 = stat_get_bonus(critter, stat);
 
-        int before;
+        int before = 0;
         if (critter == obj_dude) {
             before = stat_level(obj_dude, stat);
         }

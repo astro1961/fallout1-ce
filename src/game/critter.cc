@@ -1150,6 +1150,7 @@ int critter_set_who_hit_me(Object* critter, Object* who_hit_me)
     }
 
     critter->data.critter.combat.whoHitMe = who_hit_me;
+    critter->data.critter.combat.whoHitMeCid = (who_hit_me != NULL) ? who_hit_me->cid : -1;
 
     if (who_hit_me == obj_dude) {
         reaction_set(critter, 1);

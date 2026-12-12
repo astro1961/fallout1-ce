@@ -82,8 +82,8 @@ int art_init()
     char path[COMPAT_MAX_PATH];
     DB_FILE* stream;
     char string[200];
-    DB_DATABASE* old_db_handle;
-    bool critter_db_selected;
+    DB_DATABASE* old_db_handle = NULL;
+    bool critter_db_selected = false;
 
     int cacheSize;
     if (!config_get_value(&game_config, GAME_CONFIG_SYSTEM_KEY, GAME_CONFIG_ART_CACHE_SIZE_KEY, &cacheSize)) {
@@ -114,6 +114,11 @@ int art_init()
             if (critter_db_selected) {
                 db_select(old_db_handle);
             }
+            for (int i = 0; i < objectType; i++) {
+                mem_free(art[i].fileNames);
+                art[i].fileNames = NULL;
+                art[i].fileNamesLength = 0;
+            }
             cache_exit(&art_cache);
             return -1;
         }
@@ -128,6 +133,11 @@ int art_init()
     if (anon_alias == NULL) {
         art[OBJ_TYPE_CRITTER].fileNamesLength = 0;
         debug_printf("Out of memory for anon_alias in art_init\n");
+        for (int i = 0; i < OBJ_TYPE_COUNT; i++) {
+            mem_free(art[i].fileNames);
+            art[i].fileNames = NULL;
+            art[i].fileNamesLength = 0;
+        }
         cache_exit(&art_cache);
         return -1;
     }
@@ -145,6 +155,13 @@ int art_init()
     if (stream == NULL) {
         debug_printf("Unable to open %s in art_init\n", path);
         db_select(old_db_handle);
+        mem_free(anon_alias);
+        anon_alias = NULL;
+        for (int i = 0; i < OBJ_TYPE_COUNT; i++) {
+            mem_free(art[i].fileNames);
+            art[i].fileNames = NULL;
+            art[i].fileNamesLength = 0;
+        }
         cache_exit(&art_cache);
         return -1;
     }
@@ -188,6 +205,13 @@ int art_init()
     if (head_info == NULL) {
         art[OBJ_TYPE_HEAD].fileNamesLength = 0;
         debug_printf("Out of memory for head_info in art_init\n");
+        mem_free(anon_alias);
+        anon_alias = NULL;
+        for (int i = 0; i < OBJ_TYPE_COUNT; i++) {
+            mem_free(art[i].fileNames);
+            art[i].fileNames = NULL;
+            art[i].fileNamesLength = 0;
+        }
         cache_exit(&art_cache);
         return -1;
     }
@@ -201,6 +225,15 @@ int art_init()
     stream = db_fopen(path, "rt");
     if (stream == NULL) {
         debug_printf("Unable to open %s in art_init\n", path);
+        mem_free(head_info);
+        head_info = NULL;
+        mem_free(anon_alias);
+        anon_alias = NULL;
+        for (int i = 0; i < OBJ_TYPE_COUNT; i++) {
+            mem_free(art[i].fileNames);
+            art[i].fileNames = NULL;
+            art[i].fileNamesLength = 0;
+        }
         cache_exit(&art_cache);
         return -1;
     }
@@ -308,7 +341,7 @@ int art_head_fidgets(int headFid)
 
     int head = headFid & 0xFFF;
 
-    if (head > art[OBJ_TYPE_HEAD].fileNamesLength) {
+    if (head < 0 || head >= art[OBJ_TYPE_HEAD].fileNamesLength || head_info == NULL) {
         return 0;
     }
 

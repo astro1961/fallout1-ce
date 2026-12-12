@@ -641,6 +641,8 @@ int tile_coord(int tile, int* screenX, int* screenY, int elevation)
     int v6;
 
     if (!TILE_IS_VALID(tile)) {
+        *screenX = 0;
+        *screenY = 0;
         return -1;
     }
 
@@ -1017,6 +1019,8 @@ int square_coord(int squareTile, int* coordX, int* coordY, int elevation)
     int v9;
 
     if (squareTile < 0 || squareTile >= square_size) {
+        *coordX = 0;
+        *coordY = 0;
         return -1;
     }
 
@@ -1049,6 +1053,8 @@ int square_coord_roof(int squareTile, int* screenX, int* screenY, int elevation)
     int v10;
 
     if (squareTile < 0 || squareTile >= square_size) {
+        *screenX = 0;
+        *screenY = 0;
         return -1;
     }
 
@@ -1175,16 +1181,23 @@ void square_render_roof(Rect* rect, int elevation)
     }
 
     if (minX >= square_width) {
-        minX = square_width - 1;
+        return;
+    }
+
+    if (maxX >= square_width) {
+        maxX = square_width - 1;
     }
 
     if (minY < 0) {
         minY = 0;
     }
 
-    // FIXME: Probably a bug - testing X, then changing Y.
-    if (minX >= square_length) {
-        minY = square_length - 1;
+    if (minY >= square_length) {
+        return;
+    }
+
+    if (maxY >= square_length) {
+        maxY = square_length - 1;
     }
 
     int light = light_get_ambient();
@@ -1405,15 +1418,23 @@ void square_render_floor(Rect* rect, int elevation)
     }
 
     if (minX >= square_width) {
-        minX = square_width - 1;
+        return;
+    }
+
+    if (maxX >= square_width) {
+        maxX = square_width - 1;
     }
 
     if (minY < 0) {
         minY = 0;
     }
 
-    if (minX >= square_length) {
-        minY = square_length - 1;
+    if (minY >= square_length) {
+        return;
+    }
+
+    if (maxY >= square_length) {
+        maxY = square_length - 1;
     }
 
     light_get_ambient();
@@ -1445,17 +1466,24 @@ bool square_roof_intersect(int x, int y, int elevation)
 
     bool result = false;
 
+    if (elevation < 0 || elevation >= ELEVATION_COUNT || squares[elevation] == NULL) {
+        return false;
+    }
+
     int tileX;
     int tileY;
     square_xy_roof(x, y, elevation, &tileX, &tileY);
 
+    if (tileX < 0 || tileX >= square_width || tileY < 0 || tileY >= square_length) {
+        return false;
+    }
+
     TileData* ptr = squares[elevation];
     int idx = square_width * tileY + tileX;
-    int upper = ptr->field_0[square_width * tileY + tileX] >> 16;
+    int upper = ptr->field_0[idx] >> 16;
     int fid = art_id(OBJ_TYPE_TILE, upper & 0xFFF, 0, 0, 0);
     if (fid != art_id(OBJ_TYPE_TILE, 1, 0, 0, 0)) {
         if ((((upper & 0xF000) >> 12) & 1) == 0) {
-            int fid = art_id(OBJ_TYPE_TILE, upper & 0xFFF, 0, 0, 0);
             CacheEntry* handle;
             Art* art = art_ptr_lock(fid, &handle);
             if (art != NULL) {
@@ -1463,11 +1491,16 @@ bool square_roof_intersect(int x, int y, int elevation)
                 if (data != NULL) {
                     int v18;
                     int v17;
-                    square_coord_roof(idx, &v18, &v17, elevation);
-
-                    int width = art_frame_width(art, 0, 0);
-                    if (data[width * (y - v17) + x - v18] != 0) {
-                        result = true;
+                    if (square_coord_roof(idx, &v18, &v17, elevation) == 0) {
+                        int width = art_frame_width(art, 0, 0);
+                        int height = art_frame_length(art, 0, 0);
+                        int localX = x - v18;
+                        int localY = y - v17;
+                        if (localX >= 0 && localX < width && localY >= 0 && localY < height) {
+                            if (data[width * localY + localX] != 0) {
+                                result = true;
+                            }
+                        }
                     }
                 }
                 art_ptr_unlock(handle);

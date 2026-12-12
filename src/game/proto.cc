@@ -415,6 +415,7 @@ static int proto_read_CombatData(CritterCombatData* data, DB_FILE* stream)
     if (db_freadInt32(stream, &(data->aiPacket)) == -1) return -1;
     if (db_freadInt32(stream, &(data->team)) == -1) return -1;
     if (db_freadInt32(stream, &(data->whoHitMeCid)) == -1) return -1;
+    data->whoHitMe = NULL;
 
     return 0;
 }
@@ -704,6 +705,7 @@ int proto_update_init(Object* obj)
     data->critter.combat.ap = stat_level(obj, STAT_MAXIMUM_ACTION_POINTS);
     stat_recalc_derived(obj);
     obj->data.critter.combat.whoHitMe = NULL;
+    obj->data.critter.combat.whoHitMeCid = -1;
 
     Proto* proto;
     if (proto_ptr(obj->pid, &proto) != -1) {

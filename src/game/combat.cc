@@ -1755,6 +1755,7 @@ static void combat_begin(Object* a1)
             combatData->maneuver &= CRITTER_MANEUVER_ENGAGING;
             combatData->damageLastTurn = 0;
             combatData->whoHitMe = NULL;
+            combatData->whoHitMeCid = -1;
             combatData->ap = 0;
             critter->cid = index;
         }
@@ -1817,6 +1818,7 @@ static void combat_over()
         critter->data.critter.combat.ap = 0;
         obj_remove_outline(critter, NULL);
         critter->data.critter.combat.whoHitMe = NULL;
+        critter->data.critter.combat.whoHitMeCid = -1;
     }
 
     tile_refresh_display();
@@ -3148,7 +3150,7 @@ static int attack_crit_failure(Attack* attack)
         attack->attackerDamage += roll_random(1, 5);
     }
 
-    if ((attack->attackerFlags & DAM_LOSE_TURN) != 0) {
+    if ((attack->attackerFlags & DAM_LOSE_TURN) != 0 && attack->attacker != NULL) {
         attack->attacker->data.critter.combat.ap = 0;
     }
 
@@ -3325,7 +3327,7 @@ static int determine_to_hit_func(Object* attacker, Object* defender, int hitLoca
         accuracy -= 25;
     }
 
-    if ((defender->data.critter.combat.results & (DAM_KNOCKED_OUT | DAM_KNOCKED_DOWN)) != 0) {
+    if (defender != NULL && (defender->data.critter.combat.results & (DAM_KNOCKED_OUT | DAM_KNOCKED_DOWN)) != 0) {
         accuracy += 40;
     }
 
@@ -3383,7 +3385,7 @@ static void compute_damage(Attack* attack, int rounds, int damage_multiplier)
 
     *damage_ptr = 0;
 
-    if (FID_TYPE(critter->fid) != OBJ_TYPE_CRITTER) {
+    if (critter == NULL || FID_TYPE(critter->fid) != OBJ_TYPE_CRITTER) {
         return;
     }
 
@@ -3415,7 +3417,7 @@ static void compute_damage(Attack* attack, int rounds, int damage_multiplier)
     }
 
     combat_difficulty_multiplier = 100;
-    if (attack->attacker->data.critter.combat.team != obj_dude->data.critter.combat.team) {
+    if (attack->attacker != NULL && attack->attacker->data.critter.combat.team != obj_dude->data.critter.combat.team) {
         combat_difficulty = COMBAT_DIFFICULTY_NORMAL;
         config_get_value(&game_config, GAME_CONFIG_PREFERENCES_KEY, GAME_CONFIG_COMBAT_DIFFICULTY_KEY, &combat_difficulty);
 
@@ -3559,7 +3561,7 @@ static void set_new_results(Object* critter, int flags)
         return;
     }
 
-    if (FID_TYPE(critter->fid) != OBJ_TYPE_CRITTER) {
+    if (critter == NULL || FID_TYPE(critter->fid) != OBJ_TYPE_CRITTER) {
         return;
     }
 
@@ -4751,6 +4753,7 @@ void combat_delete_critter(Object* obj)
     obj_remove_outline(obj, NULL);
 
     obj->data.critter.combat.whoHitMe = NULL;
+    obj->data.critter.combat.whoHitMeCid = -1;
     combatai_delete_critter(obj);
 }
 

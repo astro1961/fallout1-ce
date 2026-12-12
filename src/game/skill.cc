@@ -349,9 +349,9 @@ int skill_result(Object* critter, int skill, int modifier, int* how_much)
 int skill_contest(Object* attacker, Object* defender, int skill, int attackerModifier, int defenderModifier, int* howMuch)
 {
     int attackerRoll;
-    int attackerHowMuch;
+    int attackerHowMuch = 0;
     int defenderRoll;
-    int defenderHowMuch;
+    int defenderHowMuch = 0;
 
     attackerRoll = skill_result(attacker, skill, attackerModifier, &attackerHowMuch);
     if (attackerRoll > ROLL_FAILURE) {

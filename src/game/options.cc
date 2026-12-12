@@ -6,6 +6,8 @@
 
 #include <algorithm>
 
+#include <SDL.h>
+
 #include "game/art.h"
 #include "game/combat.h"
 #include "game/combatai.h"
@@ -1359,7 +1361,7 @@ static void DoThing(int eventCode)
                 for (int optionIndex = 0; optionIndex < meta->valuesCount; optionIndex++) {
                     const char* str = getmsg(&optn_msgfl, &optnmesg, meta->labelIds[optionIndex]);
 
-                    int x;
+                    int x = 384;
                     switch (optionIndex) {
                     case 0:
                         // 0x4926AA
@@ -1410,6 +1412,7 @@ static void DoThing(int eventCode)
             win_draw(prfwin);
 
             while (elapsed_time(tick) < 35) {
+                SDL_Delay(1);
             }
 
             renderPresent();

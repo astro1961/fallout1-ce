@@ -3445,17 +3445,13 @@ static int OptionWindow()
         text_font(103);
 
         int err = 0;
-        unsigned char* down[5];
-        unsigned char* up[5];
+        unsigned char* down[5] = {};
+        unsigned char* up[5] = {};
         int size = width * height;
         int y = 17;
         int index;
 
         for (index = 0; index < 5; index++) {
-            if (err != 0) {
-                break;
-            }
-
             do {
                 down[index] = (unsigned char*)mem_malloc(size);
                 if (down[index] == NULL) {
@@ -3484,17 +3480,23 @@ static int OptionWindow()
                 }
             } while (0);
 
+            if (err != 0) {
+                break;
+            }
+
             y += height + 3;
         }
 
         if (err != 0) {
-            if (err == 2) {
-                mem_free(down[index]);
-            }
+            win_delete(win);
 
-            while (--index >= 0) {
-                mem_free(up[index]);
-                mem_free(down[index]);
+            for (int i = 0; i < 5; i++) {
+                if (up[i] != NULL) {
+                    mem_free(up[i]);
+                }
+                if (down[i] != NULL) {
+                    mem_free(down[i]);
+                }
             }
 
             return -1;

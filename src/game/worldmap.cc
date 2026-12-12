@@ -2429,7 +2429,7 @@ static void UpdVisualArea()
         }
     }
 
-    if (current_column <= OceanSeeXTable[current_row]) {
+    if (current_row >= 0 && current_row < 30 && current_column <= OceanSeeXTable[current_row]) {
         for (column = 0; column < OceanSeeXTable[current_row]; column++) {
             WorldGrid[current_row][column] = 2;
         }

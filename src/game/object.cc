@@ -705,26 +705,13 @@ int obj_save(DB_FILE* stream)
                     continue;
                 }
 
-                CritterCombatData* combatData = NULL;
-                Object* whoHitMe = NULL;
                 if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
-                    combatData = &(object->data.critter.combat);
-                    whoHitMe = combatData->whoHitMe;
-                    if (whoHitMe != 0) {
-                        if (combatData->whoHitMeCid != -1) {
-                            combatData->whoHitMeCid = whoHitMe->cid;
-                        }
-                    } else {
-                        combatData->whoHitMeCid = -1;
-                    }
+                    CritterCombatData* combatData = &(object->data.critter.combat);
+                    combatData->whoHitMeCid = (combatData->whoHitMe != NULL) ? combatData->whoHitMe->cid : -1;
                 }
 
                 if (obj_write_obj(object, stream) == -1) {
                     return -1;
-                }
-
-                if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
-                    combatData->whoHitMe = whoHitMe;
                 }
 
                 Inventory* inventory = &(object->data.inventory);
@@ -3248,26 +3235,13 @@ int obj_save_obj(DB_FILE* stream, Object* object)
         return 0;
     }
 
-    CritterCombatData* combatData = NULL;
-    Object* whoHitMe = NULL;
     if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
-        combatData = &(object->data.critter.combat);
-        whoHitMe = combatData->whoHitMe;
-        if (whoHitMe != 0) {
-            if (combatData->whoHitMeCid != -1) {
-                combatData->whoHitMeCid = whoHitMe->cid;
-            }
-        } else {
-            combatData->whoHitMeCid = -1;
-        }
+        CritterCombatData* combatData = &(object->data.critter.combat);
+        combatData->whoHitMeCid = (combatData->whoHitMe != NULL) ? combatData->whoHitMe->cid : -1;
     }
 
     if (obj_write_obj(object, stream) == -1) {
         return -1;
-    }
-
-    if (PID_TYPE(object->pid) == OBJ_TYPE_CRITTER) {
-        combatData->whoHitMe = whoHitMe;
     }
 
     Inventory* inventory = &(object->data.inventory);
@@ -3301,6 +3275,7 @@ int obj_load_obj(DB_FILE* stream, Object** objectPtr, int elevation, Object* own
     }
 
     if (obj_read_obj(obj, stream) != 0) {
+        obj_destroy_object(&obj);
         *objectPtr = NULL;
         return -1;
     }
@@ -3320,6 +3295,7 @@ int obj_load_obj(DB_FILE* stream, Object** objectPtr, int elevation, Object* own
         debug_printf("\nError: invalid object art fid: %u\n", obj->fid);
         // NOTE: Uninline.
         obj_destroy_object(&obj);
+        *objectPtr = NULL;
         return -2;
     }
 
@@ -3333,24 +3309,43 @@ int obj_load_obj(DB_FILE* stream, Object** objectPtr, int elevation, Object* own
 
     Inventory* inventory = &(obj->data.inventory);
     if (inventory->length <= 0) {
+        inventory->length = 0;
         inventory->capacity = 0;
         inventory->items = NULL;
         *objectPtr = obj;
         return 0;
     }
 
-    InventoryItem* inventoryItems = inventory->items = (InventoryItem*)mem_malloc(sizeof(*inventoryItems) * inventory->capacity);
-    if (inventoryItems == NULL) {
+    if (inventory->capacity < inventory->length) {
+        inventory->length = 0;
+        inventory->capacity = 0;
+        inventory->items = NULL;
+        obj_destroy_object(&obj);
+        *objectPtr = NULL;
         return -1;
     }
 
+    InventoryItem* inventoryItems = (InventoryItem*)mem_malloc(sizeof(*inventoryItems) * inventory->capacity);
+    if (inventoryItems == NULL) {
+        inventory->length = 0;
+        inventory->capacity = 0;
+        inventory->items = NULL;
+        obj_destroy_object(&obj);
+        *objectPtr = NULL;
+        return -1;
+    }
+    inventory->items = inventoryItems;
+
     for (int inventoryItemIndex = 0; inventoryItemIndex < inventory->length; inventoryItemIndex++) {
         InventoryItem* inventoryItem = &(inventoryItems[inventoryItemIndex]);
-        if (db_freadInt(stream, &(inventoryItem->quantity)) != 0) {
-            return -1;
-        }
+        inventoryItem->item = NULL;
+        inventoryItem->quantity = 0;
 
-        if (obj_load_obj(stream, &(inventoryItem->item), elevation, obj) != 0) {
+        if (db_freadInt(stream, &(inventoryItem->quantity)) != 0
+            || obj_load_obj(stream, &(inventoryItem->item), elevation, obj) != 0) {
+            inventory->length = inventoryItemIndex;
+            obj_destroy_object(&obj);
+            *objectPtr = NULL;
             return -1;
         }
     }
@@ -3373,8 +3368,7 @@ int obj_save_dude(DB_FILE* stream)
     obj_dude->sid = field_78;
     obj_dude->flags |= OBJECT_NO_SAVE;
 
-    if (db_fwriteInt(stream, tile_center_tile) == -1) {
-        db_fclose(stream);
+    if (rc != 0 || db_fwriteInt(stream, tile_center_tile) == -1) {
         return -1;
     }
 
@@ -3391,8 +3385,12 @@ int obj_load_dude(DB_FILE* stream)
 
     scr_clear_dude_script();
 
-    Object* temp;
+    Object* temp = NULL;
     int rc = obj_load_obj(stream, &temp, -1, NULL);
+    if (rc != 0 || temp == NULL) {
+        scr_set_dude_script();
+        return -1;
+    }
 
     memcpy(obj_dude, temp, sizeof(*obj_dude));
 

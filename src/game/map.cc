@@ -561,13 +561,19 @@ int map_get_local_var(int var, ProgramValue& value)
 int map_malloc_local_var(int a1)
 {
     int oldMapLocalVarsLength = num_map_local_vars;
-    num_map_local_vars += a1;
-
-    int* vars = (int*)mem_realloc(map_local_vars, sizeof(*vars) * num_map_local_vars);
-    if (vars == NULL) {
-        debug_printf("\nError: Ran out of memory!");
+    if (a1 <= 0) {
+        return oldMapLocalVarsLength;
     }
 
+    int newMapLocalVarsLength = oldMapLocalVarsLength + a1;
+
+    int* vars = (int*)mem_realloc(map_local_vars, sizeof(*vars) * newMapLocalVarsLength);
+    if (vars == NULL) {
+        debug_printf("\nError: Ran out of memory!");
+        return -1;
+    }
+
+    num_map_local_vars = newMapLocalVarsLength;
     map_local_vars = vars;
     memset((unsigned char*)vars + sizeof(*vars) * oldMapLocalVarsLength, 0, sizeof(*vars) * a1);
 
@@ -890,6 +896,7 @@ int map_load(char* file_name)
         if (rc == 0) {
             strcpy(map_data.name, file_name);
             obj_dude->data.critter.combat.whoHitMe = NULL;
+            obj_dude->data.critter.combat.whoHitMeCid = -1;
         }
     }
 
@@ -1244,7 +1251,7 @@ int map_leave_map(MapTransition* transition)
 int map_check_state()
 {
     int town;
-    WorldMapContext ctx;
+    WorldMapContext ctx = {};
 
     if (map_state.map == 0) {
         return 0;

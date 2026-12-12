@@ -2830,6 +2830,11 @@ static void doEvents()
     time = getInterpreterTimeMs();
 
     while (programListNode != NULL) {
+        if (programListNode->program == NULL || programListNode->program->procedures == NULL) {
+            programListNode = programListNode->next;
+            continue;
+        }
+
         procedureCount = fetchLong(programListNode->program->procedures, 0);
 
         procedurePtr = programListNode->program->procedures + 4;
