@@ -1,6 +1,9 @@
 #include "plib/db/db.h"
 
+#include <ctype.h>
+#include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +45,7 @@ typedef struct DB_FILE {
     int field_18;
     unsigned char* field_1C;
     unsigned char* field_20;
+    size_t chunk_length;
 } DB_FILE;
 
 typedef struct DB_DATABASE {
@@ -101,8 +105,11 @@ static void internal_free(void* ptr);
 static void* db_default_malloc(size_t size);
 static char* db_default_strdup(const char* string);
 static void db_default_free(void* ptr);
-static void db_preload_buffer(DB_FILE* stream);
+static bool db_preload_buffer(DB_FILE* stream);
 static int fread_short(FILE* stream, unsigned short* s);
+static size_t db_read_file_bytes(FILE* stream, unsigned char* buf, size_t total_size);
+static void db_copy_mem_bytes(unsigned char* dst, const unsigned char* src, size_t total_size);
+static void db_advance_read_callback(size_t bytes);
 
 static inline bool fileFindIsDirectory(DB_FIND_DATA* find_data);
 static inline char* fileFindGetName(DB_FIND_DATA* find_data);
@@ -338,18 +345,114 @@ int db_dir_entry(const char* name, dir_entry* de)
     return 0;
 }
 
+static void db_advance_read_callback(size_t bytes)
+{
+    if (read_callback == NULL || read_threshold == 0) {
+        return;
+    }
+
+    read_count += bytes;
+    while (read_count >= read_threshold) {
+        read_count -= read_threshold;
+        read_callback();
+    }
+}
+
+static size_t db_read_file_bytes(FILE* stream, unsigned char* buf, size_t total_size)
+{
+    if (total_size == 0) {
+        return 0;
+    }
+
+    if (read_callback == NULL || read_threshold == 0) {
+        return fread(buf, 1, total_size, stream);
+    }
+
+    size_t total_read = 0;
+    size_t remaining = total_size;
+    while (remaining > 0) {
+        if (read_count >= read_threshold) {
+            read_count -= read_threshold;
+            read_callback();
+        }
+
+        size_t chunk = read_threshold - read_count;
+        if (chunk > remaining) {
+            chunk = remaining;
+        }
+
+        size_t n = fread(buf + total_read, 1, chunk, stream);
+        if (n == 0) {
+            break;
+        }
+
+        total_read += n;
+        remaining -= n;
+        read_count += n;
+
+        if (read_count >= read_threshold) {
+            read_count -= read_threshold;
+            read_callback();
+        }
+
+        if (n < chunk) {
+            break;
+        }
+    }
+
+    return total_read;
+}
+
+static void db_copy_mem_bytes(unsigned char* dst, const unsigned char* src, size_t total_size)
+{
+    if (total_size == 0) {
+        return;
+    }
+
+    if (read_callback == NULL || read_threshold == 0) {
+        memcpy(dst, src, total_size);
+        return;
+    }
+
+    size_t offset = 0;
+    size_t remaining = total_size;
+    while (remaining > 0) {
+        if (read_count >= read_threshold) {
+            read_count -= read_threshold;
+            read_callback();
+        }
+
+        size_t chunk = read_threshold - read_count;
+        if (chunk > remaining) {
+            chunk = remaining;
+        }
+
+        memcpy(dst + offset, src + offset, chunk);
+        offset += chunk;
+        remaining -= chunk;
+        read_count += chunk;
+
+        if (read_count >= read_threshold) {
+            read_count -= read_threshold;
+            read_callback();
+        }
+    }
+}
+
 // 0x4AF4F8
 int db_read_to_buf(const char* filename, unsigned char* buf)
+{
+    return db_read_to_buf(filename, buf, SIZE_MAX);
+}
+
+int db_read_to_buf(const char* filename, unsigned char* buf, size_t capacity)
 {
     bool v1;
     char path[COMPAT_MAX_PATH];
     bool v3;
     FILE* stream;
     int hash_value;
-    int size;
-    size_t bytes_read;
-    int remaining_size;
-    int chunk_size;
+    long size;
     dir_entry de;
     unsigned char* end;
     unsigned short v4;
@@ -368,7 +471,7 @@ int db_read_to_buf(const char* filename, unsigned char* buf)
 
     v1 = true;
     if (filename[0] == '@') {
-        strcpy(path, filename + 1);
+        snprintf(path, sizeof(path), "%s", filename + 1);
         v1 = false;
     }
 
@@ -392,32 +495,16 @@ int db_read_to_buf(const char* filename, unsigned char* buf)
 
         if (stream != NULL) {
             size = getFileSize(stream);
-            if (read_callback != NULL) {
-                remaining_size = size;
-                chunk_size = read_threshold - read_count;
-
-                while (remaining_size >= chunk_size) {
-                    bytes_read = fread(buf, 1, chunk_size, stream);
-                    buf += bytes_read;
-                    remaining_size -= bytes_read;
-
-                    read_count = 0;
-                    read_callback();
-
-                    chunk_size = read_threshold;
-                }
-
-                if (remaining_size != 0) {
-                    fread(buf, 1, remaining_size, stream);
-                    read_count += remaining_size;
-                }
-            } else {
-                fread(buf, 1, size, stream);
+            if (size < 0 || static_cast<size_t>(size) > capacity) {
+                fclose(stream);
+                return -1;
             }
 
+            size_t expected = static_cast<size_t>(size);
+            size_t actual = db_read_file_bytes(stream, buf, expected);
             fclose(stream);
 
-            return 0;
+            return actual == expected ? 0 : -1;
         }
     }
 
@@ -439,6 +526,10 @@ int db_read_to_buf(const char* filename, unsigned char* buf)
         return -1;
     }
 
+    if (de.length < 0 || static_cast<size_t>(de.length) > capacity) {
+        return -1;
+    }
+
     if (fseek(current_database->stream, de.offset, SEEK_SET) != 0) {
         return -1;
     }
@@ -448,71 +539,66 @@ int db_read_to_buf(const char* filename, unsigned char* buf)
     }
 
     switch (de.flags & 0xF0) {
-    case 16:
-        lzss_decode_to_buf(current_database->stream, buf, de.field_C);
+    case 16: {
+        if (de.field_C < 0) {
+            return -1;
+        }
+        int decoded = lzss_decode_to_buf(
+            current_database->stream,
+            buf,
+            static_cast<unsigned int>(de.field_C),
+            static_cast<size_t>(de.length));
+        if (decoded < 0 || decoded != de.length) {
+            return -1;
+        }
+        db_advance_read_callback(static_cast<size_t>(decoded));
         break;
-    case 32:
-        if (read_callback != NULL) {
-            remaining_size = de.length;
-            chunk_size = read_threshold - read_count;
-
-            while (remaining_size >= chunk_size) {
-                bytes_read = fread(buf, 1, chunk_size, current_database->stream);
-                buf += bytes_read;
-                remaining_size -= bytes_read;
-
-                read_count = 0;
-                read_callback();
-
-                chunk_size = read_threshold;
-            }
-
-            if (remaining_size != 0) {
-                fread(buf, 1, remaining_size, current_database->stream);
-                read_count += remaining_size;
-            }
-        } else {
-            fread(buf, 1, de.length, current_database->stream);
+    }
+    case 32: {
+        size_t expected = static_cast<size_t>(de.length);
+        size_t actual = db_read_file_bytes(current_database->stream, buf, expected);
+        if (actual != expected) {
+            return -1;
         }
         break;
+    }
     case 64:
         end = buf + de.length;
-        if (read_callback != NULL) {
-            while (buf < end) {
-                if (fread_short(current_database->stream, &v4) == 0) {
-                    if ((v4 & 0x8000) != 0) {
-                        v4 &= ~0x8000;
-                        bytes_read = fread(buf, 1, v4, current_database->stream);
-
-                        buf += bytes_read;
-                        read_count += bytes_read;
-
-                        while (read_count >= read_threshold) {
-                            read_count -= read_threshold;
-                            read_callback();
-                        }
-                    } else {
-                        read_count += lzss_decode_to_buf(current_database->stream, buf, v4);
-                        while (read_count >= read_threshold) {
-                            read_count -= read_threshold;
-                            read_callback();
-                        }
-                    }
-                }
+        while (buf < end) {
+            if (fread_short(current_database->stream, &v4) != 0) {
+                return -1;
             }
-        } else {
-            while (buf < end) {
-                if (fread_short(current_database->stream, &v4) == 0) {
-                    if ((v4 & 0x8000) != 0) {
-                        v4 &= ~0x8000;
-                        fread(buf, 1, v4, current_database->stream);
-                        buf += v4;
-                    } else {
-                        buf += lzss_decode_to_buf(current_database->stream, buf, v4);
-                    }
+
+            size_t remaining = static_cast<size_t>(end - buf);
+            if ((v4 & 0x8000) != 0) {
+                size_t raw_len = static_cast<size_t>(v4 & ~0x8000);
+                if (raw_len == 0 || raw_len > remaining) {
+                    return -1;
                 }
+                size_t actual = db_read_file_bytes(current_database->stream, buf, raw_len);
+                if (actual != raw_len) {
+                    return -1;
+                }
+                buf += actual;
+            } else {
+                if (v4 == 0) {
+                    return -1;
+                }
+                int decoded = lzss_decode_to_buf(
+                    current_database->stream,
+                    buf,
+                    v4,
+                    remaining);
+                if (decoded <= 0) {
+                    return -1;
+                }
+                buf += decoded;
+                db_advance_read_callback(static_cast<size_t>(decoded));
             }
         }
+        break;
+    default:
+        return -1;
     }
 
     return 0;
@@ -640,12 +726,31 @@ DB_FILE* db_fopen(const char* filename, const char* mode)
         de.flags = 16;
     }
 
+    if (de.length < 0) {
+        return NULL;
+    }
+
     switch (de.flags & 0xF0) {
     case 16:
-        buf = (unsigned char*)internal_malloc(de.length);
+        if (de.field_C < 0) {
+            return NULL;
+        }
+        buf = (unsigned char*)internal_malloc(de.length > 0 ? static_cast<size_t>(de.length) : 1);
         if (buf != NULL) {
-            lzss_decode_to_buf(current_database->stream, buf, de.field_C);
-            return db_add_fp_rec(NULL, buf, de.length, flags | 0x10 | 0x8);
+            int decoded = lzss_decode_to_buf(
+                current_database->stream,
+                buf,
+                static_cast<unsigned int>(de.field_C),
+                static_cast<size_t>(de.length));
+            if (decoded != de.length) {
+                internal_free(buf);
+                return NULL;
+            }
+            DB_FILE* fp = db_add_fp_rec(NULL, buf, de.length, flags | 0x10 | 0x8);
+            if (fp == NULL) {
+                internal_free(buf);
+            }
+            return fp;
         }
         break;
     case 32:
@@ -653,7 +758,11 @@ DB_FILE* db_fopen(const char* filename, const char* mode)
     case 64:
         buf = (unsigned char*)internal_malloc(0x4000);
         if (buf != NULL) {
-            return db_add_fp_rec(current_database->stream, buf, de.length, flags | 0x40 | 0x8);
+            DB_FILE* fp = db_add_fp_rec(current_database->stream, buf, de.length, flags | 0x40 | 0x8);
+            if (fp == NULL) {
+                internal_free(buf);
+            }
+            return fp;
         }
         break;
     }
@@ -670,211 +779,107 @@ int db_fclose(DB_FILE* stream)
 // 0x4AFD50
 size_t db_fread(void* ptr, size_t size, size_t count, DB_FILE* stream)
 {
-    int remaining_size;
-    int chunk_size;
-    size_t bytes_read;
-    unsigned char* buf;
-    size_t elements_read;
-    size_t v1;
+    if (stream == NULL || ptr == NULL || size == 0 || count == 0) {
+        return 0;
+    }
 
-    buf = (unsigned char*)ptr;
-    elements_read = 0;
+    if (count > SIZE_MAX / size) {
+        return 0;
+    }
 
-    if (stream != NULL) {
-        if ((stream->flags & 0x4) != 0) {
-            if (read_callback != NULL) {
-                remaining_size = size * count;
-                chunk_size = read_threshold - read_count;
+    unsigned char* buf = (unsigned char*)ptr;
+    size_t elements_read = 0;
 
-                while (remaining_size >= chunk_size) {
-                    bytes_read = fread(buf, 1, chunk_size, stream->uncompressed_file_stream);
-                    buf += bytes_read;
-                    remaining_size -= bytes_read;
-                    elements_read += bytes_read;
-
-                    read_count = 0;
-                    read_callback();
-
-                    chunk_size = read_threshold;
-                }
-
-                if (remaining_size != 0) {
-                    elements_read += fread(buf, 1, remaining_size, stream->uncompressed_file_stream);
-                    read_count += remaining_size;
-                }
-
-                elements_read /= size;
-            } else {
-                elements_read = fread(buf, size, count, stream->uncompressed_file_stream);
-            }
+    if ((stream->flags & 0x4) != 0) {
+        if (read_callback != NULL && read_threshold != 0) {
+            size_t total_read = db_read_file_bytes(stream->uncompressed_file_stream, buf, size * count);
+            elements_read = total_read / size;
         } else {
-            if (ptr != NULL) {
-                switch (stream->flags & 0xF0) {
-                case 16:
-                    if (stream->field_10 != 0) {
-                        elements_read = stream->field_10 / size;
-                        if (elements_read > count) {
-                            elements_read = count;
-                        }
+            elements_read = fread(buf, size, count, stream->uncompressed_file_stream);
+        }
+    } else {
+        switch (stream->flags & 0xF0) {
+        case 16:
+            if (stream->field_10 > 0) {
+                elements_read = static_cast<size_t>(stream->field_10) / size;
+                if (elements_read > count) {
+                    elements_read = count;
+                }
 
-                        if (elements_read != 0) {
-                            remaining_size = elements_read * size;
-                            if (read_callback != NULL) {
-                                chunk_size = read_threshold - read_count;
-                                while (remaining_size >= chunk_size) {
-                                    remaining_size -= chunk_size;
-                                    memcpy(buf, stream->field_20, chunk_size);
-
-                                    buf += chunk_size;
-                                    stream->field_20 += chunk_size;
-                                    stream->field_10 -= chunk_size;
-
-                                    read_count = 0;
-                                    read_callback();
-
-                                    chunk_size = read_threshold;
-                                }
-
-                                if (remaining_size != 0) {
-                                    memcpy(buf, stream->field_20, remaining_size);
-                                    stream->field_20 += remaining_size;
-                                    stream->field_10 -= remaining_size;
-                                    read_count += remaining_size;
-                                }
-                            } else {
-                                memcpy(ptr, stream->field_20, remaining_size);
-                                stream->field_20 += remaining_size;
-                                stream->field_10 -= remaining_size;
-                            }
-                        }
-                    }
-                    break;
-                case 32:
-                    if (stream->field_10 != 0) {
-                        elements_read = stream->field_10 / size;
-                        if (elements_read > count) {
-                            elements_read = count;
-                        }
-
-                        if (elements_read != 0) {
-                            if (fseek(stream->database->stream, stream->field_18, SEEK_SET) == 0) {
-                                if (read_callback != NULL) {
-                                    remaining_size = elements_read * size;
-                                    chunk_size = read_threshold - read_count;
-
-                                    // CE: Reuse `elements_read` to represent
-                                    // number of bytes read.
-                                    elements_read = 0;
-
-                                    while (remaining_size >= chunk_size) {
-                                        bytes_read = fread(buf, 1, chunk_size, stream->database->stream);
-                                        buf += bytes_read;
-                                        remaining_size -= bytes_read;
-                                        elements_read += bytes_read;
-
-                                        read_count = 0;
-                                        read_callback();
-
-                                        chunk_size = read_threshold;
-                                    }
-
-                                    if (remaining_size != 0) {
-                                        elements_read += fread(buf, 1, remaining_size, stream->database->stream);
-                                        read_count += remaining_size;
-                                    }
-
-                                    stream->field_18 = ftell(stream->database->stream);
-                                    stream->field_10 -= elements_read * size;
-
-                                    elements_read /= size;
-                                } else {
-                                    elements_read = fread(buf, size, elements_read, stream->database->stream);
-                                    stream->field_18 = ftell(stream->database->stream);
-                                    stream->field_10 -= elements_read * size;
-                                }
-                            }
-                        }
-                    }
-                    break;
-                case 64:
-                    if (stream->field_10 != 0) {
-                        elements_read = stream->field_10 / size;
-                        if (elements_read > count) {
-                            elements_read = count;
-                        }
-
-                        if (elements_read != 0) {
-                            remaining_size = elements_read * size;
-                            if (read_callback != NULL) {
-                                chunk_size = read_threshold - read_count;
-                                while (remaining_size > chunk_size) {
-                                    db_preload_buffer(stream);
-
-                                    v1 = stream->field_1C - (stream->field_20 - 0x4000);
-                                    if (v1 > chunk_size) {
-                                        v1 = chunk_size;
-                                    }
-
-                                    // FIXME: Copying same data twice.
-                                    memcpy(buf, stream->field_20, v1);
-                                    memcpy(buf, stream->field_20, v1);
-
-                                    stream->field_20 += v1;
-                                    stream->field_10 -= v1;
-
-                                    buf += v1;
-                                    remaining_size -= v1;
-
-                                    read_count += v1;
-                                    if (read_count >= read_threshold) {
-                                        read_count = 0;
-                                        read_callback();
-                                    }
-
-                                    chunk_size = read_threshold - read_count;
-                                }
-
-                                while (remaining_size != 0) {
-                                    db_preload_buffer(stream);
-
-                                    v1 = stream->field_1C - (stream->field_20 - 0x4000);
-                                    if (v1 > remaining_size) {
-                                        v1 = remaining_size;
-                                    }
-
-                                    memcpy(buf, stream->field_20, v1);
-
-                                    buf += v1;
-                                    remaining_size -= v1;
-
-                                    stream->field_20 += v1;
-                                    stream->field_10 -= v1;
-
-                                    read_count += v1;
-                                }
-                            } else {
-                                while (remaining_size != 0) {
-                                    db_preload_buffer(stream);
-
-                                    v1 = stream->field_1C - (stream->field_20 - 0x4000);
-                                    if (v1 > remaining_size) {
-                                        v1 = remaining_size;
-                                    }
-
-                                    memcpy(buf, stream->field_20, v1);
-
-                                    buf += v1;
-                                    remaining_size -= v1;
-
-                                    stream->field_20 += v1;
-                                    stream->field_10 -= v1;
-                                }
-                            }
-                        }
-                    }
-                    break;
+                if (elements_read != 0) {
+                    size_t byte_count = elements_read * size;
+                    db_copy_mem_bytes(buf, stream->field_20, byte_count);
+                    stream->field_20 += byte_count;
+                    stream->field_10 -= static_cast<int>(byte_count);
                 }
             }
+            break;
+        case 32:
+            if (stream->field_10 > 0) {
+                size_t max_elements = static_cast<size_t>(stream->field_10) / size;
+                if (max_elements > count) {
+                    max_elements = count;
+                }
+
+                if (max_elements != 0) {
+                    if (fseek(stream->database->stream, stream->field_18, SEEK_SET) == 0) {
+                        size_t byte_count = max_elements * size;
+                        size_t bytes_read = db_read_file_bytes(stream->database->stream, buf, byte_count);
+                        long pos = ftell(stream->database->stream);
+                        if (pos >= 0) {
+                            stream->field_18 = static_cast<int>(pos);
+                        } else {
+                            stream->field_18 += static_cast<int>(bytes_read);
+                        }
+                        stream->field_10 -= static_cast<int>(bytes_read);
+                        elements_read = bytes_read / size;
+                    }
+                }
+            }
+            break;
+        case 64:
+            if (stream->field_10 > 0) {
+                size_t max_elements = static_cast<size_t>(stream->field_10) / size;
+                if (max_elements > count) {
+                    max_elements = count;
+                }
+
+                if (max_elements != 0) {
+                    size_t remaining = max_elements * size;
+                    size_t total_copied = 0;
+
+                    while (remaining != 0) {
+                        if (!db_preload_buffer(stream)) {
+                            break;
+                        }
+
+                        unsigned char* chunk_end = stream->field_1C + stream->chunk_length;
+                        if (stream->field_20 >= chunk_end) {
+                            break;
+                        }
+
+                        size_t avail = static_cast<size_t>(chunk_end - stream->field_20);
+                        if (avail > static_cast<size_t>(stream->field_10)) {
+                            avail = static_cast<size_t>(stream->field_10);
+                        }
+                        if (avail > remaining) {
+                            avail = remaining;
+                        }
+                        if (avail == 0) {
+                            break;
+                        }
+
+                        db_copy_mem_bytes(buf + total_copied, stream->field_20, avail);
+                        stream->field_20 += avail;
+                        stream->field_10 -= static_cast<int>(avail);
+                        total_copied += avail;
+                        remaining -= avail;
+                    }
+
+                    elements_read = total_copied / size;
+                }
+            }
+            break;
         }
     }
 
@@ -893,12 +898,12 @@ int db_fgetc(DB_FILE* stream)
         } else {
             switch (stream->flags & 0xF0) {
             case 16:
-                if (stream->field_10 != 0) {
+                if (stream->field_10 > 0) {
                     ch = *stream->field_20;
                     stream->field_20++;
                     stream->field_10--;
 
-                    if (stream->field_10 != 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
+                    if (stream->field_10 > 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
                         next_ch = *stream->field_20;
                         if (next_ch == '\n') {
                             stream->field_20++;
@@ -909,38 +914,46 @@ int db_fgetc(DB_FILE* stream)
                 }
                 break;
             case 32:
-                if (stream->field_10 != 0) {
+                if (stream->field_10 > 0) {
                     if (fseek(stream->database->stream, stream->field_18, SEEK_SET) == 0) {
                         ch = fgetc(stream->database->stream);
-                        stream->field_10 -= 1;
+                        if (ch != -1) {
+                            stream->field_10 -= 1;
 
-                        if (stream->field_10 != 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
-                            next_ch = fgetc(stream->database->stream);
-                            if (next_ch == '\n') {
-                                stream->field_10--;
-                                ch = '\n';
-                            } else {
-                                ungetc(next_ch, stream->database->stream);
+                            if (stream->field_10 > 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
+                                next_ch = fgetc(stream->database->stream);
+                                if (next_ch == '\n') {
+                                    stream->field_10--;
+                                    ch = '\n';
+                                } else if (next_ch != -1) {
+                                    ungetc(next_ch, stream->database->stream);
+                                }
+                            }
+                            long pos = ftell(stream->database->stream);
+                            if (pos >= 0) {
+                                stream->field_18 = static_cast<int>(pos);
                             }
                         }
-                        stream->field_18 = ftell(stream->database->stream);
                     }
                 }
                 break;
             case 64:
-                db_preload_buffer(stream);
+                if (stream->field_10 > 0 && db_preload_buffer(stream)) {
+                    unsigned char* chunk_end = stream->field_1C + stream->chunk_length;
+                    if (stream->field_20 < chunk_end) {
+                        ch = *stream->field_20;
+                        stream->field_20++;
+                        stream->field_10--;
 
-                if (stream->field_10 != 0) {
-                    ch = *stream->field_20;
-                    stream->field_20++;
-                    stream->field_10--;
-
-                    if (stream->field_10 != 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
-                        next_ch = *stream->field_20;
-                        if (next_ch == '\n') {
-                            stream->field_20++;
-                            stream->field_10--;
-                            ch = '\n';
+                        if (stream->field_10 > 0 && (stream->flags & 0x2) != 0 && ch == '\r') {
+                            if (db_preload_buffer(stream)) {
+                                chunk_end = stream->field_1C + stream->chunk_length;
+                                if (stream->field_20 < chunk_end && *stream->field_20 == '\n') {
+                                    stream->field_20++;
+                                    stream->field_10--;
+                                    ch = '\n';
+                                }
+                            }
                         }
                     }
                 }
@@ -949,12 +962,8 @@ int db_fgetc(DB_FILE* stream)
         }
     }
 
-    if (read_callback != NULL) {
-        read_count++;
-        if (read_count >= read_threshold) {
-            read_callback();
-            read_count = 0;
-        }
+    if (ch != -1) {
+        db_advance_read_callback(1);
     }
 
     return ch;
@@ -1006,30 +1015,28 @@ char* db_fgets(char* string, size_t size, DB_FILE* stream)
     size_t index;
     int ch;
 
-    if (stream != NULL) {
+    if (stream != NULL && string != NULL && size != 0) {
         if ((stream->flags & 0x4) != 0) {
-            res = fgets(string, size, stream->uncompressed_file_stream);
+            res = fgets(string, static_cast<int>(size), stream->uncompressed_file_stream);
         } else {
-            if (string != NULL) {
-                for (index = 0; index < size - 1; index++) {
-                    ch = db_fgetc(stream);
-                    if (ch == -1) {
-                        break;
-                    }
-
-                    string[index] = ch;
-
-                    if (ch == '\n') {
-                        index++;
-                        break;
-                    }
+            for (index = 0; index < size - 1; index++) {
+                ch = db_fgetc(stream);
+                if (ch == -1) {
+                    break;
                 }
 
-                string[index] = '\0';
+                string[index] = static_cast<char>(ch);
 
-                if (index != 0) {
-                    res = string;
+                if (ch == '\n') {
+                    index++;
+                    break;
                 }
+            }
+
+            string[index] = '\0';
+
+            if (index != 0) {
+                res = string;
             }
         }
     }
@@ -1042,8 +1049,6 @@ int db_fseek(DB_FILE* stream, long offset, int origin)
 {
     int rc = -1;
     long current_offset;
-    unsigned char* v1;
-    int chunks;
 
     if (stream != NULL) {
         if ((stream->flags & 0x4) != 0) {
@@ -1072,47 +1077,66 @@ int db_fseek(DB_FILE* stream, long offset, int origin)
             switch (stream->flags & 0xF0) {
             case 16:
                 stream->field_20 = stream->field_1C + offset;
-                stream->field_10 = stream->field_C - offset;
+                stream->field_10 = stream->field_C - static_cast<int>(offset);
                 rc = 0;
                 break;
             case 32:
                 if (fseek(stream->database->stream, stream->field_14 + offset, SEEK_SET) == 0) {
-                    stream->field_18 = ftell(stream->database->stream);
-                    stream->field_10 = stream->field_C - offset;
+                    stream->field_18 = static_cast<int>(ftell(stream->database->stream));
+                    stream->field_10 = stream->field_C - static_cast<int>(offset);
                     rc = 0;
                 }
                 break;
-            case 64:
-                v1 = stream->field_20 + offset - current_offset;
-                if (v1 >= stream->field_1C && v1 < stream->field_1C + 0x4000) {
-                    stream->field_20 = v1;
-                    stream->field_10 = current_offset - offset;
+            case 64: {
+                long delta = offset - current_offset;
+                ptrdiff_t pos_in_chunk = stream->field_20 - stream->field_1C;
+                if (stream->chunk_length > 0 && pos_in_chunk >= 0
+                    && pos_in_chunk + delta >= 0
+                    && static_cast<size_t>(pos_in_chunk + delta) <= stream->chunk_length) {
+                    stream->field_20 = stream->field_1C + (pos_in_chunk + delta);
+                    stream->field_10 = stream->field_C - static_cast<int>(offset);
                     rc = 0;
                 } else {
+                    long cursor = current_offset;
                     if (offset < current_offset) {
-                        db_rewind(stream);
-                        chunks = offset / 0x4000;
+                        stream->field_10 = stream->field_C;
+                        stream->field_18 = stream->field_14;
+                        stream->field_20 = stream->field_1C;
+                        stream->chunk_length = 0;
+                        cursor = 0;
                     } else {
-                        stream->field_10 -= stream->field_1C - (stream->field_20 - 0x4000);
-                        stream->field_20 = stream->field_1C + 0x4000;
-                        db_preload_buffer(stream);
-                        chunks = (offset - db_ftell(stream)) / 0x4000;
+                        size_t rem_in_chunk = (stream->field_20 < stream->field_1C + stream->chunk_length)
+                            ? static_cast<size_t>((stream->field_1C + stream->chunk_length) - stream->field_20)
+                            : 0;
+                        cursor += static_cast<long>(rem_in_chunk);
+                        stream->field_10 = stream->field_C - static_cast<int>(cursor);
+                        stream->field_20 = stream->field_1C + stream->chunk_length;
                     }
 
-                    while (chunks > 0) {
-                        stream->field_10 -= 0x4000;
-                        stream->field_20 = stream->field_1C + 0x4000;
-                        db_preload_buffer(stream);
-                        chunks--;
+                    bool ok = true;
+                    while (cursor < offset) {
+                        if (!db_preload_buffer(stream) || stream->chunk_length == 0) {
+                            ok = false;
+                            break;
+                        }
+                        long step = offset - cursor;
+                        if (static_cast<size_t>(step) <= stream->chunk_length) {
+                            stream->field_20 = stream->field_1C + step;
+                            cursor = offset;
+                            break;
+                        }
+                        cursor += static_cast<long>(stream->chunk_length);
+                        stream->field_10 = stream->field_C - static_cast<int>(cursor);
+                        stream->field_20 = stream->field_1C + stream->chunk_length;
                     }
 
-                    if (offset % 0x4000 != 0) {
-                        stream->field_10 -= offset % 0x4000;
-                        stream->field_20 += offset % 0x4000;
+                    if (ok) {
+                        stream->field_10 = stream->field_C - static_cast<int>(offset);
+                        rc = 0;
                     }
-
-                    stream->field_10 = stream->field_C - offset;
                 }
+                break;
+            }
             }
         }
     }
@@ -1158,7 +1182,8 @@ void db_rewind(DB_FILE* stream)
                 break;
             case 64:
                 stream->field_10 = stream->field_C;
-                stream->field_20 = stream->field_1C + 16384;
+                stream->field_20 = stream->field_1C;
+                stream->chunk_length = 0;
                 stream->field_18 = stream->field_14;
                 db_preload_buffer(stream);
                 break;
@@ -1245,7 +1270,8 @@ int db_freadInt(DB_FILE* stream, int* i)
         return -1;
     }
 
-    *i = (high << 16) | low;
+    uint32_t value = (static_cast<uint32_t>(high) << 16) | static_cast<uint32_t>(low);
+    *i = static_cast<int>(value);
 
     return 0;
 }
@@ -1259,7 +1285,7 @@ int db_freadLong(DB_FILE* stream, unsigned long* l)
         return -1;
     }
 
-    *l = (unsigned long)i;
+    *l = static_cast<unsigned long>(static_cast<uint32_t>(i));
 
     return 0;
 }
@@ -1267,13 +1293,14 @@ int db_freadLong(DB_FILE* stream, unsigned long* l)
 // 0x4B0820
 int db_freadFloat(DB_FILE* stream, float* q)
 {
-    unsigned long l;
+    int raw;
 
-    if (db_freadLong(stream, &l) == -1) {
+    if (db_freadInt(stream, &raw) == -1) {
         return -1;
     }
 
-    *q = *(float*)&l;
+    uint32_t bits = static_cast<uint32_t>(raw);
+    memcpy(q, &bits, sizeof(float));
 
     return 0;
 }
@@ -1287,18 +1314,18 @@ int db_fwriteByte(DB_FILE* stream, unsigned char c)
     }
 
     return 0;
-};
+}
 
 // 0x4B08A0
 int db_fwriteShort(DB_FILE* stream, unsigned short s)
 {
     // NOTE: Uninline.
-    if (db_fwriteByte(stream, s >> 8) == -1) {
+    if (db_fwriteByte(stream, static_cast<unsigned char>(s >> 8)) == -1) {
         return -1;
     }
 
     // NOTE: Uninline.
-    if (db_fwriteByte(stream, s & 0xFF) == -1) {
+    if (db_fwriteByte(stream, static_cast<unsigned char>(s & 0xFF)) == -1) {
         return -1;
     }
 
@@ -1308,11 +1335,12 @@ int db_fwriteShort(DB_FILE* stream, unsigned short s)
 // 0x4B08EC
 int db_fwriteInt(DB_FILE* stream, int i)
 {
-    if (db_fwriteShort(stream, i >> 16) == -1) {
+    uint32_t u = static_cast<uint32_t>(i);
+    if (db_fwriteShort(stream, static_cast<unsigned short>(u >> 16)) == -1) {
         return -1;
     }
 
-    if (db_fwriteShort(stream, i & 0xFFFF) == -1) {
+    if (db_fwriteShort(stream, static_cast<unsigned short>(u & 0xFFFF)) == -1) {
         return -1;
     }
 
@@ -1323,19 +1351,28 @@ int db_fwriteInt(DB_FILE* stream, int i)
 int db_fwriteLong(DB_FILE* stream, unsigned long l)
 {
     // NOTE: Uninline.
-    return db_fwriteInt(stream, l);
+    return db_fwriteInt(stream, static_cast<int>(static_cast<uint32_t>(l)));
 }
 
 // 0x4B099C
 int db_fwriteFloat(DB_FILE* stream, float q)
 {
-    // NOTE: Uninline.
-    return db_fwriteLong(stream, *(unsigned long*)&q);
+    uint32_t bits = 0;
+    memcpy(&bits, &q, sizeof(bits));
+    return db_fwriteInt(stream, static_cast<int>(bits));
 }
 
 // 0x4B09D4
 int db_freadByteCount(DB_FILE* stream, unsigned char* c, int count)
 {
+    if (count <= 0) {
+        return 0;
+    }
+
+    if (stream != NULL && (stream->flags & 0x2) == 0) {
+        return db_fread(c, 1, static_cast<size_t>(count), stream) == static_cast<size_t>(count) ? 0 : -1;
+    }
+
     int index;
     unsigned char value;
 
@@ -1354,6 +1391,24 @@ int db_freadByteCount(DB_FILE* stream, unsigned char* c, int count)
 // 0x4B0A14
 int db_freadShortCount(DB_FILE* stream, unsigned short* s, int count)
 {
+    if (count <= 0) {
+        return 0;
+    }
+
+    if (stream != NULL && (stream->flags & 0x2) == 0) {
+        unsigned char* raw = reinterpret_cast<unsigned char*>(s);
+        if (db_fread(raw, 2, static_cast<size_t>(count), stream) != static_cast<size_t>(count)) {
+            return -1;
+        }
+        for (int index = 0; index < count; index++) {
+            unsigned short val = static_cast<unsigned short>(
+                (static_cast<unsigned int>(raw[index * 2]) << 8)
+                | static_cast<unsigned int>(raw[index * 2 + 1]));
+            s[index] = val;
+        }
+        return 0;
+    }
+
     int index;
     unsigned short value;
 
@@ -1372,6 +1427,25 @@ int db_freadShortCount(DB_FILE* stream, unsigned short* s, int count)
 // 0x4B0AB0
 int db_freadIntCount(DB_FILE* stream, int* i, int count)
 {
+    if (count <= 0) {
+        return 0;
+    }
+
+    if (stream != NULL && (stream->flags & 0x2) == 0) {
+        unsigned char* raw = reinterpret_cast<unsigned char*>(i);
+        if (db_fread(raw, 4, static_cast<size_t>(count), stream) != static_cast<size_t>(count)) {
+            return -1;
+        }
+        for (int index = 0; index < count; index++) {
+            uint32_t val = (static_cast<uint32_t>(raw[index * 4]) << 24)
+                | (static_cast<uint32_t>(raw[index * 4 + 1]) << 16)
+                | (static_cast<uint32_t>(raw[index * 4 + 2]) << 8)
+                | static_cast<uint32_t>(raw[index * 4 + 3]);
+            i[index] = static_cast<int>(val);
+        }
+        return 0;
+    }
+
     int index;
     int value;
 
@@ -1426,6 +1500,14 @@ int db_freadFloatCount(DB_FILE* stream, float* q, int count)
 // 0x4B0B80
 int db_fwriteByteCount(DB_FILE* stream, unsigned char* c, int count)
 {
+    if (count <= 0) {
+        return 0;
+    }
+
+    if (stream != NULL && (stream->flags & 0x4) != 0) {
+        return db_fwrite(c, 1, static_cast<size_t>(count), stream) == static_cast<size_t>(count) ? 0 : -1;
+    }
+
     int index;
 
     for (index = 0; index < count; index++) {
@@ -1501,29 +1583,17 @@ int db_fwriteFloatCount(DB_FILE* stream, float* q, int count)
 // 0x4B0D94
 static int db_read_long(FILE* stream, int* value_ptr)
 {
-    int c;
-    int value;
+    unsigned char buf[4];
+    if (fread(buf, 1, 4, stream) != 4) {
+        return -1;
+    }
 
-    c = fgetc(stream);
-    if (c == -1) return -1;
-    value = c;
+    uint32_t value = (static_cast<uint32_t>(buf[0]) << 24)
+        | (static_cast<uint32_t>(buf[1]) << 16)
+        | (static_cast<uint32_t>(buf[2]) << 8)
+        | static_cast<uint32_t>(buf[3]);
 
-    c = fgetc(stream);
-    if (c == -1) return -1;
-    value <<= 8;
-    value |= c;
-
-    c = fgetc(stream);
-    if (c == -1) return -1;
-    value <<= 8;
-    value |= c;
-
-    c = fgetc(stream);
-    if (c == -1) return -1;
-    value <<= 8;
-    value |= c;
-
-    *value_ptr = value;
+    *value_ptr = static_cast<int>(value);
 
     return 0;
 }
@@ -1531,11 +1601,14 @@ static int db_read_long(FILE* stream, int* value_ptr)
 // 0x4B0DF0
 static int db_write_long(FILE* stream, int value)
 {
-    if (fputc(value >> 24, stream) == -1) return -1;
-    if (fputc((value >> 16) & 0xFF, stream) == -1) return -1;
-    if (fputc((value >> 8) & 0xFF, stream) == -1) return -1;
-    if (fputc(value & 0xFF, stream) == -1) return -1;
-    return 0;
+    uint32_t u = static_cast<uint32_t>(value);
+    unsigned char buf[4] = {
+        static_cast<unsigned char>((u >> 24) & 0xFF),
+        static_cast<unsigned char>((u >> 16) & 0xFF),
+        static_cast<unsigned char>((u >> 8) & 0xFF),
+        static_cast<unsigned char>(u & 0xFF),
+    };
+    return fwrite(buf, 1, 4, stream) == 4 ? 0 : -1;
 }
 
 // 0x4C5ED0
@@ -1686,7 +1759,10 @@ int db_get_file_list(const char* filespec, char*** filelist, char*** desclist, i
                                 DB_FILE* stream = db_fopen(name, "rb");
                                 if (stream != NULL) {
                                     if (db_fgets(temp, desclen, stream) != NULL) {
-                                        temp[strlen(temp) - 1] = '\0';
+                                        size_t len = strlen(temp);
+                                        if (len > 0) {
+                                            temp[len - 1] = '\0';
+                                        }
                                     }
                                     db_fclose(stream);
                                 }
@@ -1713,7 +1789,10 @@ int db_get_file_list(const char* filespec, char*** filelist, char*** desclist, i
                         FILE* stream = compat_fopen(fileFindGetName(&find_data), "rb");
                         if (stream != NULL) {
                             if (fgets(temp, desclen, stream) != NULL) {
-                                temp[strlen(temp - 1)] = '\0';
+                                size_t len = strlen(temp);
+                                if (len > 0) {
+                                    temp[len - 1] = '\0';
+                                }
                             }
                             fclose(stream);
                         }
@@ -1747,6 +1826,8 @@ int db_get_file_list(const char* filespec, char*** filelist, char*** desclist, i
         if (temp != NULL) {
             internal_free(temp);
         }
+
+        assoc_free(&ary);
     }
 
     return count;
@@ -1957,7 +2038,9 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
     }
 
     if (assoc_load(database->stream, &(database->root), 0) != 0) {
+        assoc_free(&(database->root));
         fclose(database->stream);
+        database->stream = NULL;
         internal_free(database->datafile);
         database->datafile = NULL;
         return -1;
@@ -1967,6 +2050,7 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
     if (database->entries == NULL) {
         assoc_free(&(database->root));
         fclose(database->stream);
+        database->stream = NULL;
         internal_free(database->datafile);
         database->datafile = NULL;
         return -1;
@@ -1983,6 +2067,7 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
         }
 
         if (assoc_load(database->stream, &(database->entries[index]), 0) != 0) {
+            assoc_free(&(database->entries[index]));
             break;
         }
     }
@@ -1993,8 +2078,10 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
         }
 
         internal_free(database->entries);
+        database->entries = NULL;
         assoc_free(&(database->root));
         fclose(database->stream);
+        database->stream = NULL;
         internal_free(database->datafile);
         database->datafile = NULL;
         return -1;
@@ -2012,9 +2099,14 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
     v2 = strlen(v1);
     database->datafile_path = (char*)internal_malloc(v2 + 2);
     if (database->datafile_path == NULL) {
+        for (index = 0; index < database->root.size; index++) {
+            assoc_free(&(database->entries[index]));
+        }
         internal_free(database->entries);
+        database->entries = NULL;
         assoc_free(&(database->root));
         fclose(database->stream);
+        database->stream = NULL;
         internal_free(database->datafile);
         database->datafile = NULL;
         return -1;
@@ -2093,7 +2185,7 @@ static int db_init_patches(DB_DATABASE* database, const char* path)
     database->should_free_patches_path = true;
     strcpy(database->patches_path, path);
 
-    if (database->patches_path[path_len - 1] != '\\') {
+    if (database->patches_path[path_len - 1] != '\\' && database->patches_path[path_len - 1] != '/') {
         database->patches_path[path_len] = PATH_SEP;
         database->patches_path[path_len + 1] = '\0';
     }
@@ -2301,9 +2393,9 @@ static int db_set_hash_value(DB_DATABASE* database, unsigned int key, unsigned c
     }
 
     if (enabled == true) {
-        database->hash_table[key / 8] |= 1 << (key % 8);
+        database->hash_table[key / 8] |= static_cast<unsigned char>(1u << (key % 8));
     } else {
-        database->hash_table[key / 8] = 0;
+        database->hash_table[key / 8] &= static_cast<unsigned char>(~(1u << (key % 8)));
     }
 
     return 0;
@@ -2342,36 +2434,20 @@ static int db_get_hash_value(DB_DATABASE* database, const char* path, int sep, i
 // 0x4B2394
 static int db_hash_string_to_key(const char* path, int sep, unsigned int* key_ptr)
 {
-    char* copy;
-    char* pch;
-    char* filename;
-    size_t index;
-    unsigned int key;
-
-    key = 1;
-
     if (path == NULL) {
         return -1;
     }
 
-    copy = (char*)internal_strdup(path);
-    compat_strupr(copy);
+    const char* pch = strrchr(path, sep);
+    const char* filename = (pch != NULL) ? (pch + 1) : path;
 
-    pch = strrchr(copy, sep);
-    if (pch != NULL) {
-        filename = pch + 1;
-    } else {
-        filename = copy;
+    unsigned int key = 1;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(filename); *p != '\0'; p++) {
+        key *= static_cast<unsigned int>(toupper(*p));
+        key &= 0x7FFFFFFFu;
     }
 
-    for (index = 0; index < strlen(filename); index++) {
-        key *= *filename++;
-        key &= 0x7FFFFFFF;
-    }
-
-    *key_ptr = key & 0x7FFF;
-
-    internal_free(copy);
+    *key_ptr = key & 0x7FFFu;
 
     return 0;
 }
@@ -2416,10 +2492,11 @@ static DB_FILE* db_add_fp_rec(FILE* stream, unsigned char* a2, int a3, int flags
                     ptr = &(current_database->files[pos]);
                     break;
                 case 64:
-                    current_database->files[pos].field_14 = ftell(stream);
-                    current_database->files[pos].field_18 = ftell(stream);
+                    current_database->files[pos].field_14 = static_cast<int>(ftell(stream));
+                    current_database->files[pos].field_18 = current_database->files[pos].field_14;
                     current_database->files[pos].field_1C = a2;
-                    current_database->files[pos].field_20 = a2 + 0x4000;
+                    current_database->files[pos].field_20 = a2;
+                    current_database->files[pos].chunk_length = 0;
                     ptr = &(current_database->files[pos]);
                     break;
                 }
@@ -2552,6 +2629,10 @@ static int db_find_dir_entry(char* path, dir_entry* de)
 
     if (pos >= 0) {
         normalized_path[pos] = '\\';
+    }
+
+    if (current_database->entries[dir_index].list[entry_index].data == NULL) {
+        return -1;
     }
 
     *de = *((dir_entry*)current_database->entries[dir_index].list[entry_index].data);
@@ -2692,29 +2773,59 @@ static void db_default_free(void* ptr)
 }
 
 // 0x4B28B0
-static void db_preload_buffer(DB_FILE* stream)
+static bool db_preload_buffer(DB_FILE* stream)
 {
     unsigned short v1;
 
-    if ((stream->flags & 0x8) != 0 && (stream->flags & 0xF0) == 64) {
-        if (stream->field_10 != 0) {
-            if (stream->field_20 >= stream->field_1C + 0x4000) {
-                if (fseek(stream->database->stream, stream->field_18, SEEK_SET) == 0) {
-                    if (fread_short(stream->database->stream, &v1) == 0) {
-                        if ((v1 & 0x8000) != 0) {
-                            v1 &= ~0x8000;
-                            fread(stream->field_1C, 1, v1, stream->database->stream);
-                        } else {
-                            lzss_decode_to_buf(stream->database->stream, stream->field_1C, v1);
-                        }
-
-                        stream->field_20 = stream->field_1C;
-                        stream->field_18 = ftell(stream->database->stream);
-                    }
-                }
-            }
-        }
+    if ((stream->flags & 0x8) == 0 || (stream->flags & 0xF0) != 64) {
+        return false;
     }
+
+    if (stream->field_10 <= 0) {
+        return false;
+    }
+
+    if (stream->field_20 < stream->field_1C + stream->chunk_length) {
+        return true;
+    }
+
+    if (fseek(stream->database->stream, stream->field_18, SEEK_SET) != 0) {
+        return false;
+    }
+
+    if (fread_short(stream->database->stream, &v1) != 0) {
+        return false;
+    }
+
+    size_t loaded = 0;
+    if ((v1 & 0x8000) != 0) {
+        size_t raw_len = static_cast<size_t>(v1 & ~0x8000);
+        if (raw_len == 0 || raw_len > 0x4000) {
+            return false;
+        }
+        loaded = fread(stream->field_1C, 1, raw_len, stream->database->stream);
+        if (loaded == 0) {
+            return false;
+        }
+    } else {
+        if (v1 == 0) {
+            return false;
+        }
+        int decoded = lzss_decode_to_buf(stream->database->stream, stream->field_1C, v1, 0x4000);
+        if (decoded <= 0) {
+            return false;
+        }
+        loaded = static_cast<size_t>(decoded);
+    }
+
+    stream->field_20 = stream->field_1C;
+    stream->chunk_length = loaded;
+    long pos = ftell(stream->database->stream);
+    if (pos >= 0) {
+        stream->field_18 = static_cast<int>(pos);
+    }
+
+    return true;
 }
 
 // 0x4B2970
@@ -2825,46 +2936,22 @@ int db_freadInt32(DB_FILE* stream, int* valuePtr)
 
 int db_freadUInt8List(DB_FILE* stream, unsigned char* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_freadUInt8(stream, &(arr[index])) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_freadByteCount(stream, arr, count);
 }
 
 int db_freadInt8List(DB_FILE* stream, char* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_freadInt8(stream, &(arr[index])) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_freadByteCount(stream, reinterpret_cast<unsigned char*>(arr), count);
 }
 
 int db_freadInt16List(DB_FILE* stream, short* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_freadInt16(stream, &(arr[index])) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_freadShortCount(stream, reinterpret_cast<unsigned short*>(arr), count);
 }
 
 int db_freadInt32List(DB_FILE* stream, int* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_freadInt32(stream, &(arr[index])) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_freadIntCount(stream, arr, count);
 }
 
 int db_freadBool(DB_FILE* stream, bool* valuePtr)
@@ -2911,24 +2998,12 @@ int db_fwriteInt32(DB_FILE* stream, int value)
 
 int db_fwriteUInt8List(DB_FILE* stream, unsigned char* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_fwriteUInt8(stream, arr[index]) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_fwriteByteCount(stream, arr, count);
 }
 
 int db_fwriteInt8List(DB_FILE* stream, char* arr, int count)
 {
-    for (int index = 0; index < count; index++) {
-        if (db_fwriteInt8(stream, arr[index]) == -1) {
-            return -1;
-        }
-    }
-
-    return 0;
+    return db_fwriteByteCount(stream, reinterpret_cast<unsigned char*>(arr), count);
 }
 
 int db_fwriteInt16List(DB_FILE* stream, short* arr, int count)

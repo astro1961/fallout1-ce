@@ -11,7 +11,7 @@ namespace fallout {
 // NOTE: I guess this marker is used as a type discriminator for implementing
 // nested dictionaries. That's why every dictionary-related function starts
 // with a check for this value.
-#define DICTIONARY_MARKER 0xFEBAFEBA
+#define DICTIONARY_MARKER 0xFEBAFEBAu
 
 static void* default_malloc(size_t t);
 static void* default_realloc(void* p, size_t t);
@@ -420,12 +420,19 @@ int assoc_load(FILE* fp, assoc_array* a, int flags)
 
     a->list = NULL;
 
-    if (a->max <= 0) {
-        return 0;
+    if (a->max <= 0 || a->size < 0 || a->size > a->max) {
+        if (a->size == 0 && a->max == 0) {
+            return 0;
+        }
+        a->size = 0;
+        a->max = 0;
+        return -1;
     }
 
     a->list = (assoc_pair*)internal_malloc(sizeof(*a->list) * a->max);
     if (a->list == NULL) {
+        a->size = 0;
+        a->max = 0;
         return -1;
     }
 

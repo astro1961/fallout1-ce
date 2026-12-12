@@ -36,7 +36,7 @@ typedef struct assoc_pair {
 // assoc array. For this reason the size of the value's type is provided during
 // assoc array initialization.
 typedef struct assoc_array {
-    int init_flag;
+    unsigned int init_flag;
 
     // The number of key/value pairs in the array.
     int size;
