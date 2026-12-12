@@ -1636,7 +1636,7 @@ static void objs_area_turn_on_off(int a1, int a2, int a3, int a4, int enabled)
     if (a3 > a4) {
         temp = a3;
         a3 = a4;
-        a4 = a3;
+        a4 = temp;
     }
 
     while (a1 <= a2) {
@@ -2185,9 +2185,7 @@ static void op_obj_can_hear_obj(Program* program)
 
     bool canHear = false;
 
-    // FIXME: This is clearly an error. If any of the object is NULL
-    // dereferencing will crash the game.
-    if (object2 == NULL || object1 == NULL) {
+    if (object2 != NULL && object1 != NULL) {
         if (object2->elevation == object1->elevation) {
             if (object2->tile != -1 && object1->tile != -1) {
                 if (is_within_perception(object1, object2)) {

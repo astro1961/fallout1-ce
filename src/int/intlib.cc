@@ -276,6 +276,11 @@ static void op_tokenize(Program* program)
     char* string = programStackPopString(program);
     char* temp = NULL;
 
+    if (string == NULL) {
+        programStackPushInteger(program, 0);
+        return;
+    }
+
     if (prev != NULL) {
         char* start = strstr(string, prev);
         if (start != NULL) {
@@ -285,7 +290,7 @@ static void op_tokenize(Program* program)
             }
         }
 
-        if (*start == ch) {
+        if (start != NULL && *start == ch) {
             int length = 0;
             char* end = start + 1;
             while (*end != ch && *end != '\0') {
@@ -307,13 +312,9 @@ static void op_tokenize(Program* program)
             length++;
         }
 
-        if (string != NULL) {
-            temp = (char*)mycalloc(1, length + 1, __FILE__, __LINE__); // "..\\int\\INTLIB.C", 248
-            strncpy(temp, string, length);
-            programStackPushString(program, temp);
-        } else {
-            programStackPushInteger(program, 0);
-        }
+        temp = (char*)mycalloc(1, length + 1, __FILE__, __LINE__); // "..\\int\\INTLIB.C", 248
+        strncpy(temp, string, length);
+        programStackPushString(program, temp);
     }
 
     if (temp != NULL) {
@@ -1482,7 +1483,7 @@ static void op_sayreplywindow(Program* program)
     int y = programStackPopInteger(program);
     int x = programStackPopInteger(program);
 
-    char* v1;
+    char* v1 = NULL;
     if ((v2.opcode & VALUE_TYPE_MASK) == VALUE_TYPE_STRING) {
         v1 = interpretGetString(program, v2.opcode, v2.integerValue);
         v1 = interpretMangleName(v1);
@@ -1491,6 +1492,7 @@ static void op_sayreplywindow(Program* program)
         v1 = NULL;
     } else {
         interpretError("Invalid arg 5 given to sayreplywindow");
+        return;
     }
 
     if (dialogSetReplyWindow(x, y, width, height, v1) != 0) {
@@ -1527,7 +1529,7 @@ static void op_sayoptionwindow(Program* program)
     int y = programStackPopInteger(program);
     int x = programStackPopInteger(program);
 
-    char* v1;
+    char* v1 = NULL;
     if ((v2.opcode & VALUE_TYPE_MASK) == VALUE_TYPE_STRING) {
         v1 = interpretGetString(program, v2.opcode, v2.integerValue);
         v1 = interpretMangleName(v1);
@@ -1536,6 +1538,7 @@ static void op_sayoptionwindow(Program* program)
         v1 = NULL;
     } else {
         interpretError("Invalid arg 5 given to sayoptionwindow");
+        return;
     }
 
     if (dialogSetOptionWindow(x, y, width, height, v1) != 0) {

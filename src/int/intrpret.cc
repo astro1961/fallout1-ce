@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,11 +170,41 @@ static unsigned int defaultTimerFunc()
     return get_time();
 }
 
-// 0x45B408
-void interpretSetTimeFunc(InterpretTimerFunc* timerFunc, int timerTick)
+static unsigned int getInterpreterTimeMs()
 {
-    timerFunc = timerFunc;
-    timerTick = timerTick;
+    unsigned int tick = timerTick != 0 ? timerTick : 1000;
+    return static_cast<unsigned int>((static_cast<uint64_t>(timerFunc()) * 1000ULL) / tick);
+}
+
+static unsigned int getInterpreterDeltaMs(unsigned int startTicks)
+{
+    unsigned int tick = timerTick != 0 ? timerTick : 1000;
+    return static_cast<unsigned int>((static_cast<uint64_t>(timerFunc() - startTicks) * 1000ULL) / tick);
+}
+
+static unsigned char* getProcedurePtr(Program* program, int procedureIndex)
+{
+    if (program == NULL || program->procedures == NULL) {
+        interpretError("Invalid program procedure table");
+        return NULL;
+    }
+
+    int procedureCount = fetchLong(program->procedures, 0);
+    if (procedureIndex < 0 || procedureIndex >= procedureCount) {
+        interpretError("Invalid procedure index %d (count %d)", procedureIndex, procedureCount);
+        return NULL;
+    }
+
+    return program->procedures + 4 + sizeof(Procedure) * static_cast<size_t>(procedureIndex);
+}
+
+// 0x45B408
+void interpretSetTimeFunc(InterpretTimerFunc* func, int tick)
+{
+    timerFunc = (func != NULL) ? func : defaultTimerFunc;
+    if (tick > 0) {
+        timerTick = static_cast<unsigned int>(tick);
+    }
 }
 
 // 0x45B414
@@ -191,13 +222,14 @@ char* interpretMangleName(char* fileName)
 // 0x45B420
 static int outputStr(char* string)
 {
+    (void)string;
     return 1;
 }
 
 // 0x45B428
 static int checkWait(Program* program)
 {
-    return 1000 * timerFunc() / timerTick <= program->waitEnd;
+    return getInterpreterTimeMs() <= program->waitEnd;
 }
 
 // 0x45B45C
@@ -228,20 +260,29 @@ int interpretOutput(const char* format, ...)
 // 0x45B4C0
 static const char* findCurrentProc(Program* program)
 {
+    if (program == NULL || program->procedures == NULL) {
+        return "<couldn't find proc>";
+    }
+
     int procedureCount = fetchLong(program->procedures, 0);
+    if (procedureCount <= 0) {
+        return "<couldn't find proc>";
+    }
+
     unsigned char* ptr = program->procedures + 4;
-
-    int procedureOffset = fetchLong(ptr, 16);
-    int identifierOffset = fetchLong(ptr, 0);
-
     for (int index = 0; index < procedureCount; index++) {
-        int nextProcedureOffset = fetchLong(ptr + sizeof(Procedure), 16);
+        int procedureOffset = fetchLong(ptr, 16);
+        int nextProcedureOffset = (index + 1 < procedureCount)
+            ? fetchLong(ptr + sizeof(Procedure), 16)
+            : static_cast<int>(program->dataSize);
+
         if (program->instructionPointer >= procedureOffset && program->instructionPointer < nextProcedureOffset) {
-            return (const char*)(program->identifiers + identifierOffset);
+            int identifierOffset = fetchLong(ptr, 0);
+            const char* name = interpretGetName(program, identifierOffset);
+            return name != NULL ? name : "<invalid proc name>";
         }
 
         ptr += sizeof(Procedure);
-        identifierOffset = fetchLong(ptr, 0);
     }
 
     return "<couldn't find proc>";
@@ -285,13 +326,12 @@ static opcode_t fetchWord(unsigned char* data, int pos)
 // 0x45B6AC
 static int fetchLong(unsigned char* data, int pos)
 {
-    int value = 0;
-    value |= data[pos++] << 24;
-    value |= data[pos++] << 16;
-    value |= data[pos++] << 8;
-    value |= data[pos++] & 0xFF;
+    uint32_t value = (static_cast<uint32_t>(data[pos]) << 24)
+        | (static_cast<uint32_t>(data[pos + 1]) << 16)
+        | (static_cast<uint32_t>(data[pos + 2]) << 8)
+        | static_cast<uint32_t>(data[pos + 3]);
 
-    return value;
+    return static_cast<int>(value);
 }
 
 // 0x45B6DC
@@ -436,16 +476,77 @@ Program* allocateProgram(const char* path)
         return NULL;
     }
 
-    int fileSize = db_filelength(stream);
-    unsigned char* data = (unsigned char*)mymalloc(fileSize, __FILE__, __LINE__); // ..\int\INTRPRET.C, 398
+    long fileSize = db_filelength(stream);
+    if (fileSize < 46) {
+        db_fclose(stream);
+        interpretError("Invalid script file size for %s\n", path);
+        return NULL;
+    }
 
-    db_fread(data, 1, fileSize, stream);
+    unsigned char* data = (unsigned char*)mymalloc(static_cast<size_t>(fileSize), __FILE__, __LINE__); // ..\int\INTRPRET.C, 398
+    if (data == NULL) {
+        db_fclose(stream);
+        interpretError("Out of memory loading script %s\n", path);
+        return NULL;
+    }
+
+    if (db_fread(data, 1, static_cast<size_t>(fileSize), stream) != static_cast<size_t>(fileSize)) {
+        db_fclose(stream);
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Failed to read script %s\n", path);
+        return NULL;
+    }
     db_fclose(stream);
 
+    size_t dataSize = static_cast<size_t>(fileSize);
+    int procedureCount = fetchLong(data, 42);
+    if (procedureCount < 0) {
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Invalid procedure count in %s\n", path);
+        return NULL;
+    }
+
+    size_t procTableBytes = static_cast<size_t>(procedureCount) * sizeof(Procedure);
+    if (static_cast<size_t>(procedureCount) > (dataSize - 46) / sizeof(Procedure)
+        || 46 + procTableBytes + 4 > dataSize) {
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Truncated procedure table in %s\n", path);
+        return NULL;
+    }
+
+    size_t identOffset = 46 + procTableBytes;
+    int identTableLen = fetchLong(data, static_cast<int>(identOffset));
+    if (identTableLen < 0 || identOffset + 4 + static_cast<size_t>(identTableLen) > dataSize) {
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Truncated identifier table in %s\n", path);
+        return NULL;
+    }
+
+    size_t staticStringsOffset = identOffset + 4 + static_cast<size_t>(identTableLen);
+    if (staticStringsOffset + 4 <= dataSize) {
+        int staticStringsLen = fetchLong(data, static_cast<int>(staticStringsOffset));
+        if (staticStringsLen < 0 || staticStringsOffset + 4 + static_cast<size_t>(staticStringsLen) > dataSize) {
+            myfree(data, __FILE__, __LINE__);
+            interpretError("Truncated static string table in %s\n", path);
+            return NULL;
+        }
+    }
+
     Program* program = (Program*)mymalloc(sizeof(Program), __FILE__, __LINE__); // ..\int\INTRPRET.C, 402
+    if (program == NULL) {
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Out of memory allocating Program for %s\n", path);
+        return NULL;
+    }
     memset(program, 0, sizeof(Program));
 
     program->name = (char*)mymalloc(strlen(path) + 1, __FILE__, __LINE__); // ..\int\INTRPRET.C, 405
+    if (program->name == NULL) {
+        myfree(program, __FILE__, __LINE__);
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Out of memory allocating Program name for %s\n", path);
+        return NULL;
+    }
     strcpy(program->name, path);
 
     program->child = NULL;
@@ -455,9 +556,10 @@ Program* allocateProgram(const char* path)
     program->basePointer = -1;
     program->framePointer = -1;
     program->data = data;
+    program->dataSize = dataSize;
     program->procedures = data + 42;
-    program->identifiers = sizeof(Procedure) * fetchLong(program->procedures, 0) + program->procedures + 4;
-    program->staticStrings = program->identifiers + fetchLong(program->identifiers, 0) + 4;
+    program->identifiers = data + identOffset;
+    program->staticStrings = data + staticStringsOffset;
 
     program->stackValues = new ProgramStack();
     program->returnStackValues = new ProgramStack();
@@ -468,9 +570,12 @@ Program* allocateProgram(const char* path)
 // 0x45BC08
 static opcode_t getOp(Program* program)
 {
-    int instructionPointer;
+    int instructionPointer = program->instructionPointer;
+    if (instructionPointer < 0 || static_cast<size_t>(instructionPointer) + 2 > program->dataSize) {
+        interpretError("Instruction pointer out of bounds: %d", instructionPointer);
+        return OPCODE_NOOP;
+    }
 
-    instructionPointer = program->instructionPointer;
     program->instructionPointer = instructionPointer + 2;
 
     // NOTE: Uninline.
@@ -483,11 +588,34 @@ char* interpretGetString(Program* program, opcode_t opcode, int offset)
     // The order of checks is important, because dynamic string flag is
     // always used with static string flag.
 
+    if (program == NULL || offset < 0) {
+        return NULL;
+    }
+
     if ((opcode & RAW_VALUE_TYPE_DYNAMIC_STRING) != 0) {
+        if (program->dynamicStrings == NULL) {
+            return NULL;
+        }
+        int dynSize = *(int*)(program->dynamicStrings);
+        if (dynSize <= 0 || offset >= dynSize) {
+            return NULL;
+        }
         return (char*)(program->dynamicStrings + 4 + offset);
     }
 
     if ((opcode & RAW_VALUE_TYPE_STATIC_STRING) != 0) {
+        if (program->staticStrings == NULL) {
+            return NULL;
+        }
+        size_t tableOffset = static_cast<size_t>(program->staticStrings - program->data);
+        if (tableOffset + 4 > program->dataSize) {
+            return NULL;
+        }
+        int staticSize = fetchLong(program->staticStrings, 0);
+        if (staticSize <= 0 || offset >= staticSize
+            || tableOffset + 4 + static_cast<size_t>(offset) >= program->dataSize) {
+            return NULL;
+        }
         return (char*)(program->staticStrings + 4 + offset);
     }
 
@@ -497,6 +625,21 @@ char* interpretGetString(Program* program, opcode_t opcode, int offset)
 // 0x45BC58
 char* interpretGetName(Program* program, int offset)
 {
+    if (program == NULL || program->identifiers == NULL || offset < 0) {
+        return NULL;
+    }
+
+    size_t tableOffset = static_cast<size_t>(program->identifiers - program->data);
+    if (tableOffset + 4 > program->dataSize) {
+        return NULL;
+    }
+
+    int identSize = fetchLong(program->identifiers, 0);
+    if (identSize <= 0 || static_cast<size_t>(offset) >= static_cast<size_t>(identSize) + 4
+        || tableOffset + static_cast<size_t>(offset) >= program->dataSize) {
+        return NULL;
+    }
+
     return (char*)(program->identifiers + offset);
 }
 
@@ -587,6 +730,10 @@ static void op_noop(Program* program)
 static void op_const(Program* program)
 {
     int pos = program->instructionPointer;
+    if (pos < 0 || static_cast<size_t>(pos) + 4 > program->dataSize) {
+        interpretError("Constant offset out of bounds: %d", pos);
+        return;
+    }
     program->instructionPointer = pos + 4;
 
     int value = fetchLong(program->data, pos);
@@ -650,12 +797,15 @@ static void op_call_at(Program* program)
         data[arg] = programStackPopInteger(program);
     }
 
-    unsigned char* procedure_ptr = program->procedures + 4 + sizeof(Procedure) * data[0];
+    unsigned char* procedure_ptr = getProcedurePtr(program, data[0]);
+    if (procedure_ptr == NULL) {
+        return;
+    }
 
-    int delay = 1000 * data[1] + 1000 * timerFunc() / timerTick;
+    unsigned int delay = static_cast<unsigned int>(1000 * data[1]) + getInterpreterTimeMs();
     int flags = fetchLong(procedure_ptr, 4);
 
-    storeLong(delay, procedure_ptr, 8);
+    storeLong(static_cast<int>(delay), procedure_ptr, 8);
     storeLong(flags | PROCEDURE_FLAG_TIMED, procedure_ptr, 4);
 }
 
@@ -668,7 +818,10 @@ static void op_call_condition(Program* program)
         data[arg] = programStackPopInteger(program);
     }
 
-    unsigned char* procedure_ptr = program->procedures + 4 + sizeof(Procedure) * data[0];
+    unsigned char* procedure_ptr = getProcedurePtr(program, data[0]);
+    if (procedure_ptr == NULL) {
+        return;
+    }
     int flags = fetchLong(procedure_ptr, 4);
 
     storeLong(flags | PROCEDURE_FLAG_CONDITIONAL, procedure_ptr, 4);
@@ -680,8 +833,8 @@ static void op_wait(Program* program)
 {
     int data = programStackPopInteger(program);
 
-    program->waitStart = 1000 * timerFunc() / timerTick;
-    program->waitEnd = program->waitStart + data;
+    program->waitStart = getInterpreterTimeMs();
+    program->waitEnd = program->waitStart + static_cast<unsigned int>(data);
     program->checkWaitFunc = checkWait;
     program->flags |= PROGRAM_IS_WAITING;
 }
@@ -691,8 +844,9 @@ static void op_cancel(Program* program)
 {
     int data = programStackPopInteger(program);
 
-    if (data >= fetchLong(program->procedures, 0)) {
+    if (data < 0 || data >= fetchLong(program->procedures, 0)) {
         interpretError("Invalid procedure offset given to cancel");
+        return;
     }
 
     Procedure* proc = (Procedure*)(program->procedures + 4 + data * sizeof(*proc));
@@ -743,17 +897,26 @@ static void op_store(Program* program)
 {
     int addr = programStackPopInteger(program);
     ProgramValue value = programStackPopValue(program);
-    size_t pos = program->framePointer + addr;
+    int idx = program->framePointer + addr;
+    if (idx < 0 || static_cast<size_t>(idx) >= program->stackValues->size()) {
+        interpretError("op_store: local variable index out of bounds (%d)", idx);
+        return;
+    }
 
-    program->stackValues->at(pos) = value;
+    program->stackValues->at(static_cast<size_t>(idx)) = value;
 }
 
 // 0x45C5D0
 static void op_fetch(Program* program)
 {
     int addr = programStackPopInteger(program);
+    int idx = program->framePointer + addr;
+    if (idx < 0 || static_cast<size_t>(idx) >= program->stackValues->size()) {
+        interpretError("op_fetch: local variable index out of bounds (%d)", idx);
+        return;
+    }
 
-    ProgramValue value = program->stackValues->at(program->framePointer + addr);
+    ProgramValue value = program->stackValues->at(static_cast<size_t>(idx));
     programStackPushValue(program, value);
 }
 
@@ -1309,11 +1472,16 @@ static void op_add(Program* program)
     case VALUE_TYPE_STRING:
     case VALUE_TYPE_DYNAMIC_STRING:
         strings[1] = interpretGetString(program, value[1].opcode, value[1].integerValue);
+        strings[0] = NULL;
 
         switch (value[0].opcode) {
         case VALUE_TYPE_STRING:
         case VALUE_TYPE_DYNAMIC_STRING:
             tempString = interpretGetString(program, value[0].opcode, value[0].integerValue);
+            if (tempString == NULL) {
+                interpretError("Invalid string arg given to ADD");
+                return;
+            }
             strings[0] = (char*)mymalloc(strlen(tempString) + 1, __FILE__, __LINE__); // "..\\int\\INTRPRET.C", 1002
             strcpy(strings[0], tempString);
             break;
@@ -1329,6 +1497,17 @@ static void op_add(Program* program)
             strings[0] = (char*)mymalloc(80, __FILE__, __LINE__);
             snprintf(strings[0], 80, "%p", value[0].pointerValue);
             break;
+        default:
+            interpretError("Invalid arg given to ADD");
+            return;
+        }
+
+        if (strings[1] == NULL || strings[0] == NULL) {
+            if (strings[0] != NULL) {
+                myfree(strings[0], __FILE__, __LINE__);
+            }
+            interpretError("Invalid string arg given to ADD");
+            return;
         }
 
         tempString = (char*)mymalloc(strlen(strings[1]) + strlen(strings[0]) + 1, __FILE__, __LINE__); // "..\\int\\INTRPRET.C", 1015
@@ -1416,7 +1595,7 @@ static void op_sub(Program* program)
             programStackPushFloat(program, value[1].integerValue - value[0].floatValue);
             break;
         default:
-            programStackPushInteger(program, value[1].integerValue - value[0].integerValue);
+            programStackPushInteger(program, static_cast<int>(static_cast<uint32_t>(value[1].integerValue) - static_cast<uint32_t>(value[0].integerValue)));
             break;
         }
         break;
@@ -1449,7 +1628,7 @@ static void op_mul(Program* program)
             programStackPushFloat(program, value[1].integerValue * value[0].floatValue);
             break;
         default:
-            programStackPushInteger(program, value[0].integerValue * value[1].integerValue);
+            programStackPushInteger(program, static_cast<int>(static_cast<uint32_t>(value[0].integerValue) * static_cast<uint32_t>(value[1].integerValue)));
             break;
         }
         break;
@@ -1477,8 +1656,9 @@ static void op_div(Program* program)
         // NOTE: Original code is slightly different, it performs bitwise and
         // with 0x7FFFFFFF in order to determine if it's zero. Probably some
         // kind of compiler optimization.
-        if (divisor == 0.0) {
+        if (divisor == 0.0f) {
             interpretError("Division (DIV) by zero");
+            return;
         }
 
         programStackPushFloat(program, value[1].floatValue / divisor);
@@ -1488,14 +1668,20 @@ static void op_div(Program* program)
             divisor = value[0].floatValue;
 
             // NOTE: Same as above.
-            if (divisor == 0.0) {
+            if (divisor == 0.0f) {
                 interpretError("Division (DIV) by zero");
+                return;
             }
 
             programStackPushFloat(program, (float)value[1].integerValue / divisor);
         } else {
             if (value[0].integerValue == 0) {
                 interpretError("Division (DIV) by zero");
+                return;
+            }
+            if (value[1].integerValue == INT_MIN && value[0].integerValue == -1) {
+                interpretError("Division (DIV) overflow");
+                return;
             }
 
             programStackPushInteger(program, value[1].integerValue / value[0].integerValue);
@@ -1515,6 +1701,7 @@ static void op_mod(Program* program)
 
     if (value[1].opcode == VALUE_TYPE_FLOAT) {
         interpretError("Trying to MOD a float");
+        return;
     }
 
     if (value[1].opcode != VALUE_TYPE_INT) {
@@ -1523,10 +1710,17 @@ static void op_mod(Program* program)
 
     if (value[0].opcode == VALUE_TYPE_FLOAT) {
         interpretError("Trying to MOD with a float");
+        return;
     }
 
     if (value[0].integerValue == 0) {
         interpretError("Division (MOD) by zero");
+        return;
+    }
+
+    if (value[1].integerValue == INT_MIN && value[0].integerValue == -1) {
+        programStackPushInteger(program, 0);
+        return;
     }
 
     programStackPushInteger(program, value[1].integerValue % value[0].integerValue);
@@ -1536,94 +1730,11 @@ static void op_mod(Program* program)
 static void op_and(Program* program)
 {
     ProgramValue value[2];
-    int result;
-
     for (int arg = 0; arg < 2; arg++) {
         value[arg] = programStackPopValue(program);
     }
 
-    switch (value[1].opcode) {
-    case VALUE_TYPE_STRING:
-    case VALUE_TYPE_DYNAMIC_STRING:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = 1;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[0].integerValue & 0x7FFFFFFF) != 0;
-            break;
-        case VALUE_TYPE_INT:
-            result = value[0].integerValue != 0;
-            break;
-        case VALUE_TYPE_PTR:
-            result = value[0].pointerValue != nullptr;
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_FLOAT:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = value[1].integerValue != 0;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].integerValue & 0x7FFFFFFF) && (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].integerValue & 0x7FFFFFFF) && (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].integerValue & 0x7FFFFFFF) && (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_INT:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = value[1].integerValue != 0;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].integerValue != 0) && (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].integerValue != 0) && (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].integerValue != 0) && (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_PTR:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = value[1].pointerValue != nullptr;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].pointerValue != nullptr) && (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].pointerValue != nullptr) && (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].pointerValue != nullptr) && (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    default:
-        assert(false && "Should be unreachable");
-    }
-
+    int result = (!value[1].isEmpty() && !value[0].isEmpty()) ? 1 : 0;
     programStackPushInteger(program, result);
 }
 
@@ -1631,88 +1742,11 @@ static void op_and(Program* program)
 static void op_or(Program* program)
 {
     ProgramValue value[2];
-    int result;
-
     for (int arg = 0; arg < 2; arg++) {
         value[arg] = programStackPopValue(program);
     }
 
-    switch (value[1].opcode) {
-    case VALUE_TYPE_STRING:
-    case VALUE_TYPE_DYNAMIC_STRING:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-        case VALUE_TYPE_FLOAT:
-        case VALUE_TYPE_INT:
-        case VALUE_TYPE_PTR:
-            result = 1;
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_FLOAT:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = 1;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].integerValue & 0x7FFFFFFF) || (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].integerValue & 0x7FFFFFFF) || (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].integerValue & 0x7FFFFFFF) || (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_INT:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = 1;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].integerValue != 0) || (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].integerValue != 0) || (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].integerValue != 0) || (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    case VALUE_TYPE_PTR:
-        switch (value[0].opcode) {
-        case VALUE_TYPE_STRING:
-        case VALUE_TYPE_DYNAMIC_STRING:
-            result = 1;
-            break;
-        case VALUE_TYPE_FLOAT:
-            result = (value[1].pointerValue != nullptr) || (value[0].integerValue & 0x7FFFFFFF);
-            break;
-        case VALUE_TYPE_INT:
-            result = (value[1].pointerValue != nullptr) || (value[0].integerValue != 0);
-            break;
-        case VALUE_TYPE_PTR:
-            result = (value[1].pointerValue != nullptr) || (value[0].pointerValue != nullptr);
-            break;
-        default:
-            assert(false && "Should be unreachable");
-        }
-        break;
-    default:
-        assert(false && "Should be unreachable");
-    }
-
+    int result = (!value[1].isEmpty() || !value[0].isEmpty()) ? 1 : 0;
     programStackPushInteger(program, result);
 }
 
@@ -1720,7 +1754,7 @@ static void op_or(Program* program)
 static void op_not(Program* program)
 {
     ProgramValue value = programStackPopValue(program);
-    programStackPushInteger(program, value.integerValue == 0);
+    programStackPushInteger(program, value.isEmpty() ? 1 : 0);
 }
 
 // 0x45E7B0
@@ -1730,13 +1764,14 @@ static void op_negate(Program* program)
     ProgramValue programValue = programStackPopValue(program);
     switch (programValue.opcode) {
     case VALUE_TYPE_INT:
-        programStackPushInteger(program, -programValue.integerValue);
+        programStackPushInteger(program, static_cast<int>(0u - static_cast<uint32_t>(programValue.integerValue)));
         break;
     case VALUE_TYPE_FLOAT:
         programStackPushFloat(program, -programValue.floatValue);
         break;
     default:
         interpretError("Invalid arg given to NEG");
+        break;
     }
 }
 
@@ -1906,94 +1941,15 @@ static void op_jmp(Program* program)
 // 0x45EC6C
 static void op_call(Program* program)
 {
-    opcode_t type;
-    int data;
-    opcode_t argumentType;
-    opcode_t argumentValue;
-    unsigned char* procedurePtr;
-    int procedureFlags;
-    char* procedureIdentifier;
-    Program* externalProgram;
-    int externalProcedureAddress;
-    int externalProcedureArgumentCount;
-    Program tempProgram;
-    char err[256];
+    int data = programStackPopInteger(program);
+    unsigned char* procedurePtr = getProcedurePtr(program, data);
+    if (procedurePtr == NULL) {
+        return;
+    }
 
-    data = programStackPopInteger(program);
-
-    procedurePtr = program->procedures + 4 + sizeof(Procedure) * data;
-
-    procedureFlags = fetchLong(procedurePtr, 4);
+    int procedureFlags = fetchLong(procedurePtr, 4);
     if ((procedureFlags & PROCEDURE_FLAG_IMPORTED) != 0) {
-        // procedureIdentifier = interpretGetName(program, fetchLong(procedurePtr, 0));
-        // externalProgram = exportFindProcedure(procedureIdentifier, &externalProcedureAddress, &externalProcedureArgumentCount);
-        // if (externalProgram == NULL) {
-        //     interpretError("External procedure %s not found", procedureIdentifier);
-        // }
-
-        // type = interpretPopShort(program);
-        // data = interpretPopLong(program);
-
-        // if ((type & VALUE_TYPE_MASK) != VALUE_TYPE_INT || data != externalProcedureArgumentCount) {
-        //     snprintf(err, sizeof(err), "Wrong number of arguments to external procedure %s.Expecting %d, got %d.", procedureIdentifier, externalProcedureArgumentCount, data);
-        // }
-
-        // rPushLong(externalProgram, program->instructionPointer);
-        // rPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // rPushLong(externalProgram, program->flags);
-        // rPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // rPushLong(externalProgram, (int)program->checkWaitFunc);
-        // rPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // rPushLong(externalProgram, (int)program);
-        // rPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // rPushLong(externalProgram, 36);
-        // rPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // interpretPushLong(externalProgram, externalProgram->flags);
-        // interpretPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // interpretPushLong(externalProgram, (int)externalProgram->checkWaitFunc);
-        // interpretPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // interpretPushLong(externalProgram, externalProgram->windowId);
-        // interpretPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // externalProgram->windowId = program->windowId;
-
-        // tempProgram.stackPointer = 0;
-        // tempProgram.returnStackPointer = 0;
-
-        // while (data-- != 0) {
-        //     argumentType = interpretPopShort(program);
-        //     argumentValue = interpretPopLong(program);
-
-        //     interpretPushLong(&tempProgram, argumentValue);
-        //     interpretPushShort(&tempProgram, argumentType);
-        // }
-
-        // while (data++ < externalProcedureArgumentCount) {
-        //     argumentType = interpretPopShort(&tempProgram);
-        //     argumentValue = interpretPopLong(&tempProgram);
-
-        //     interpretPushLong(externalProgram, argumentValue);
-        //     interpretPushShort(externalProgram, argumentType);
-        // }
-
-        // interpretPushLong(externalProgram, externalProcedureArgumentCount);
-        // interpretPushShort(externalProgram, VALUE_TYPE_INT);
-
-        // program->flags |= PROGRAM_FLAG_0x20;
-        // externalProgram->flags = 0;
-        // externalProgram->instructionPointer = externalProcedureAddress;
-
-        // if ((procedureFlags & PROCEDURE_FLAG_CRITICAL) != 0 || (program->flags & PROGRAM_FLAG_CRITICAL_SECTION) != 0) {
-        //     // NOTE: Uninline.
-        //     op_critical_start(externalProgram);
-        // }
+        // External calls in op_call remain intentionally disabled as in upstream.
     } else {
         program->instructionPointer = fetchLong(procedurePtr, 16);
         if ((procedureFlags & PROCEDURE_FLAG_CRITICAL) != 0) {
@@ -2157,8 +2113,13 @@ static void op_stop_prog(Program* program)
 static void op_fetch_global(Program* program)
 {
     int addr = programStackPopInteger(program);
+    int idx = program->basePointer + addr;
+    if (idx < 0 || static_cast<size_t>(idx) >= program->stackValues->size()) {
+        interpretError("op_fetch_global: global index out of bounds (%d)", idx);
+        return;
+    }
 
-    ProgramValue value = program->stackValues->at(program->basePointer + addr);
+    ProgramValue value = program->stackValues->at(static_cast<size_t>(idx));
     programStackPushValue(program, value);
 }
 
@@ -2167,8 +2128,13 @@ static void op_store_global(Program* program)
 {
     int addr = programStackPopInteger(program);
     ProgramValue value = programStackPopValue(program);
+    int idx = program->basePointer + addr;
+    if (idx < 0 || static_cast<size_t>(idx) >= program->stackValues->size()) {
+        interpretError("op_store_global: global index out of bounds (%d)", idx);
+        return;
+    }
 
-    program->stackValues->at(program->basePointer + addr) = value;
+    program->stackValues->at(static_cast<size_t>(idx)) = value;
 }
 
 // 0x45F73C
@@ -2184,8 +2150,12 @@ static void op_swap(Program* program)
 static void op_fetch_proc_address(Program* program)
 {
     int procedureIndex = programStackPopInteger(program);
+    unsigned char* procPtr = getProcedurePtr(program, procedureIndex);
+    if (procPtr == NULL) {
+        return;
+    }
 
-    int address = fetchLong(program->procedures + 4 + sizeof(Procedure) * procedureIndex, 16);
+    int address = fetchLong(procPtr, 16);
     programStackPushInteger(program, address);
 }
 
@@ -2243,14 +2213,17 @@ static void op_export_proc(Program* program)
     int procedureIndex = programStackPopInteger(program);
     int argumentCount = programStackPopInteger(program);
 
-    unsigned char* proc_ptr = program->procedures + 4 + sizeof(Procedure) * procedureIndex;
+    unsigned char* proc_ptr = getProcedurePtr(program, procedureIndex);
+    if (proc_ptr == NULL) {
+        return;
+    }
 
     char* procedureName = interpretGetName(program, fetchLong(proc_ptr, 0));
     int procedureAddress = fetchLong(proc_ptr, 16);
 
-    if (exportExportProcedure(program, procedureName, procedureAddress, argumentCount) != 0) {
+    if (procedureName == NULL || exportExportProcedure(program, procedureName, procedureAddress, argumentCount) != 0) {
         char err[256];
-        snprintf(err, sizeof(err), "Error exporting procedure %s", procedureName);
+        snprintf(err, sizeof(err), "Error exporting procedure %s", procedureName != NULL ? procedureName : "<null>");
         interpretError(err);
     }
 }
@@ -2387,11 +2360,16 @@ static void op_check_arg_count(Program* program)
     int expectedArgumentCount = programStackPopInteger(program);
     int procedureIndex = programStackPopInteger(program);
 
-    int actualArgumentCount = fetchLong(program->procedures + 4 + sizeof(Procedure) * procedureIndex, 20);
+    unsigned char* procPtr = getProcedurePtr(program, procedureIndex);
+    if (procPtr == NULL) {
+        return;
+    }
+
+    int actualArgumentCount = fetchLong(procPtr, 20);
     if (actualArgumentCount != expectedArgumentCount) {
-        const char* identifier = interpretGetName(program, fetchLong(program->procedures + 4 + sizeof(Procedure) * procedureIndex, 0));
+        const char* identifier = interpretGetName(program, fetchLong(procPtr, 0));
         char err[260];
-        snprintf(err, sizeof(err), "Wrong number of args to procedure %s\n", identifier);
+        snprintf(err, sizeof(err), "Wrong number of args to procedure %s\n", identifier != NULL ? identifier : "<null>");
         interpretError(err);
     }
 }
@@ -2555,7 +2533,7 @@ void interpret(Program* program, int a2)
     }
 
     if (program->field_78 == -1) {
-        program->field_78 = 1000 * timerFunc() / timerTick;
+        program->field_78 = static_cast<int>(getInterpreterTimeMs());
     }
 
     currentProgram = program;
@@ -2604,13 +2582,21 @@ void interpret(Program* program, int a2)
         if (!((opcode >> 8) & 0x80)) {
             snprintf(err, sizeof(err), "Bad opcode %x %c %d.", opcode, opcode, opcode);
             interpretError(err);
+            break;
         }
 
         unsigned int opcodeIndex = opcode & 0x3FF;
+        if (opcodeIndex >= OPCODE_MAX_COUNT) {
+            snprintf(err, sizeof(err), "Undefined opcode %x.", opcode);
+            interpretError(err);
+            break;
+        }
+
         OpcodeHandler* handler = opTable[opcodeIndex];
         if (handler == NULL) {
             snprintf(err, sizeof(err), "Undefined opcode %x.", opcode);
             interpretError(err);
+            break;
         }
 
         handler(program);
@@ -2695,44 +2681,50 @@ static void setupExternalCall(Program* program1, Program* program2, int address,
 // 0x461728
 void executeProc(Program* program, int procedureIndex)
 {
-    unsigned char* procedurePtr;
-    char* procedureIdentifier;
-    int procedureAddress;
-    Program* externalProgram;
-    int externalProcedureAddress;
-    int externalProcedureArgumentCount;
-    int procedureFlags;
-    char err[256];
+    unsigned char* procedurePtr = getProcedurePtr(program, procedureIndex);
+    if (procedurePtr == NULL) {
+        return;
+    }
 
-    procedurePtr = program->procedures + 4 + sizeof(Procedure) * procedureIndex;
-    procedureFlags = fetchLong(procedurePtr, 4);
+    int procedureFlags = fetchLong(procedurePtr, 4);
     if ((procedureFlags & PROCEDURE_FLAG_IMPORTED) != 0) {
-        procedureIdentifier = interpretGetName(program, fetchLong(procedurePtr, 0));
-        externalProgram = exportFindProcedure(procedureIdentifier, &externalProcedureAddress, &externalProcedureArgumentCount);
-        if (externalProgram != NULL) {
-            if (externalProcedureArgumentCount == 0) {
-            } else {
-                snprintf(err, sizeof(err), "External procedure cannot take arguments in interrupt context");
-                interpretOutput(err);
-            }
-        } else {
-            snprintf(err, sizeof(err), "External procedure %s not found\n", procedureIdentifier);
-            interpretOutput(err);
+        char* procedureIdentifier = interpretGetName(program, fetchLong(procedurePtr, 0));
+        if (procedureIdentifier == NULL) {
+            interpretOutput("External procedure name is invalid\n");
+            return;
         }
+
+        int externalProcedureAddress = 0;
+        int externalProcedureArgumentCount = 0;
+        Program* externalProgram = exportFindProcedure(procedureIdentifier, &externalProcedureAddress, &externalProcedureArgumentCount);
+        if (externalProgram == NULL) {
+            interpretOutput("External procedure %s not found\n", procedureIdentifier);
+            return;
+        }
+
+        if (externalProcedureArgumentCount != 0) {
+            interpretOutput("External procedure cannot take arguments in interrupt context");
+            return;
+        }
+
+        int externalProcIndex = interpretFindProcedure(externalProgram, procedureIdentifier);
 
         // NOTE: Uninline.
         setupExternalCall(program, externalProgram, externalProcedureAddress, 28);
 
-        procedurePtr = externalProgram->procedures + 4 + sizeof(Procedure) * procedureIndex;
-        procedureFlags = fetchLong(procedurePtr, 4);
+        int extFlags = 0;
+        if (externalProcIndex >= 0) {
+            unsigned char* extProcPtr = externalProgram->procedures + 4 + sizeof(Procedure) * static_cast<size_t>(externalProcIndex);
+            extFlags = fetchLong(extProcPtr, 4);
+        }
 
-        if ((procedureFlags & PROCEDURE_FLAG_CRITICAL) != 0) {
+        if ((extFlags & PROCEDURE_FLAG_CRITICAL) != 0) {
             // NOTE: Uninline.
             op_critical_start(externalProgram);
             interpret(externalProgram, 0);
         }
     } else {
-        procedureAddress = fetchLong(procedurePtr, 16);
+        int procedureAddress = fetchLong(procedurePtr, 16);
 
         // NOTE: Uninline.
         setupCall(program, procedureAddress, 20);
@@ -2751,12 +2743,17 @@ void executeProc(Program* program, int procedureIndex)
 // 0x461938
 int interpretFindProcedure(Program* program, const char* name)
 {
+    if (program == NULL || program->procedures == NULL || name == NULL) {
+        return -1;
+    }
+
     int procedureCount = fetchLong(program->procedures, 0);
 
     unsigned char* ptr = program->procedures + 4;
     for (int index = 0; index < procedureCount; index++) {
         int identifierOffset = fetchLong(ptr, offsetof(Procedure, field_0));
-        if (compat_stricmp((char*)(program->identifiers + identifierOffset), name) == 0) {
+        const char* procName = interpretGetName(program, identifierOffset);
+        if (procName != NULL && compat_stricmp(procName, name) == 0) {
             return index;
         }
 
@@ -2769,39 +2766,39 @@ int interpretFindProcedure(Program* program, const char* name)
 // 0x4619D4
 void executeProcedure(Program* program, int procedureIndex)
 {
-    unsigned char* procedurePtr;
-    char* procedureIdentifier;
-    int procedureAddress;
-    Program* externalProgram;
-    int externalProcedureAddress;
-    int externalProcedureArgumentCount;
-    int procedureFlags;
-    char err[256];
     jmp_buf env;
 
-    procedurePtr = program->procedures + 4 + sizeof(Procedure) * procedureIndex;
-    procedureFlags = fetchLong(procedurePtr, 4);
+    unsigned char* procedurePtr = getProcedurePtr(program, procedureIndex);
+    if (procedurePtr == NULL) {
+        return;
+    }
+    int procedureFlags = fetchLong(procedurePtr, 4);
 
     if ((procedureFlags & PROCEDURE_FLAG_IMPORTED) != 0) {
-        procedureIdentifier = interpretGetName(program, fetchLong(procedurePtr, 0));
-        externalProgram = exportFindProcedure(procedureIdentifier, &externalProcedureAddress, &externalProcedureArgumentCount);
+        char* procedureIdentifier = interpretGetName(program, fetchLong(procedurePtr, 0));
+        if (procedureIdentifier == NULL) {
+            interpretOutput("External procedure name is invalid\n");
+            return;
+        }
+
+        int externalProcedureAddress = 0;
+        int externalProcedureArgumentCount = 0;
+        Program* externalProgram = exportFindProcedure(procedureIdentifier, &externalProcedureAddress, &externalProcedureArgumentCount);
         if (externalProgram != NULL) {
             if (externalProcedureArgumentCount == 0) {
                 // NOTE: Uninline.
                 setupExternalCall(program, externalProgram, externalProcedureAddress, 32);
-                memcpy(env, program->env, sizeof(env));
+                memcpy(env, externalProgram->env, sizeof(env));
                 interpret(externalProgram, -1);
                 memcpy(externalProgram->env, env, sizeof(env));
             } else {
-                snprintf(err, sizeof(err), "External procedure cannot take arguments in interrupt context");
-                interpretOutput(err);
+                interpretOutput("External procedure cannot take arguments in interrupt context");
             }
         } else {
-            snprintf(err, sizeof(err), "External procedure %s not found\n", procedureIdentifier);
-            interpretOutput(err);
+            interpretOutput("External procedure %s not found\n", procedureIdentifier);
         }
     } else {
-        procedureAddress = fetchLong(procedurePtr, 16);
+        int procedureAddress = fetchLong(procedurePtr, 16);
 
         // NOTE: Uninline.
         setupCall(program, procedureAddress, 24);
@@ -2830,7 +2827,7 @@ static void doEvents()
     }
 
     programListNode = head;
-    time = 1000 * timerFunc() / timerTick;
+    time = getInterpreterTimeMs();
 
     while (programListNode != NULL) {
         procedureCount = fetchLong(programListNode->program->procedures, 0);
@@ -2839,7 +2836,7 @@ static void doEvents()
         for (procedureIndex = 0; procedureIndex < procedureCount; procedureIndex++) {
             procedureFlags = fetchLong(procedurePtr, 4);
             if ((procedureFlags & PROCEDURE_FLAG_CONDITIONAL) != 0) {
-                memcpy(env, programListNode->program, sizeof(env));
+                memcpy(env, programListNode->program->env, sizeof(env));
                 oldProgramFlags = programListNode->program->flags;
                 oldInstructionPointer = programListNode->program->instructionPointer;
 
@@ -2860,7 +2857,7 @@ static void doEvents()
                     }
                 }
 
-                memcpy(programListNode->program, env, sizeof(env));
+                memcpy(programListNode->program->env, env, sizeof(env));
             } else if ((procedureFlags & PROCEDURE_FLAG_TIMED) != 0) {
                 if ((unsigned int)fetchLong(procedurePtr, 8) < time) {
                     // NOTE: Uninline.
@@ -2952,9 +2949,9 @@ void updatePrograms()
         ProgramListNode* next = curr->next;
         if (curr->program != NULL) {
             interpret(curr->program, cpuBurstSize);
-        }
-        if (curr->program->exited) {
-            removeProgList(curr);
+            if (curr->program->exited) {
+                removeProgList(curr);
+            }
         }
         curr = next;
     }
@@ -2976,39 +2973,35 @@ void clearPrograms()
 // 0x461F90
 void clearTopProgram()
 {
-    ProgramListNode* next;
+    if (head == NULL) {
+        return;
+    }
 
-    next = head->next;
     removeProgList(head);
-    head = next;
 }
 
 // 0x461FA8
 char** getProgramList(int* programListLengthPtr)
 {
-    char** programList;
-    int programListLength;
-    int index;
-    int it;
+    char** programList = NULL;
+    int programListLength = 0;
+    int index = 0;
     ProgramListNode* programListNode;
 
-    index = 0;
-    programListLength = 0;
-
-    for (it = 1; it <= 2; it++) {
+    for (int it = 1; it <= 2; it++) {
         programListNode = head;
         while (programListNode != NULL) {
             if (it == 1) {
                 programListLength++;
             } else if (it == 2) {
-                if (index < programListLength) {
+                if (programList != NULL && index < programListLength) {
                     programList[index++] = mystrdup(programListNode->program->name, __FILE__, __LINE__); // "..\int\INTRPRET.C", 2781
                 }
             }
             programListNode = programListNode->next;
         }
 
-        if (it == 1) {
+        if (it == 1 && programListLength > 0) {
             programList = (char**)mymalloc(sizeof(*programList) * programListLength, __FILE__, __LINE__); // "..\int\INTRPRET.C", 2788
         }
     }
@@ -3078,17 +3071,18 @@ void interpretResumeEvents()
         suspendEvents--;
         if (counter == 1) {
             programListNode = head;
-            time = 1000 * (timerFunc() - suspendTime) / timerTick;
+            time = getInterpreterDeltaMs(suspendTime);
             while (programListNode != NULL) {
                 procedureCount = fetchLong(programListNode->program->procedures, 0);
                 procedurePtr = programListNode->program->procedures + 4;
                 for (procedureIndex = 0; procedureIndex < procedureCount; procedureIndex++) {
                     if ((fetchLong(procedurePtr, 4) & PROCEDURE_FLAG_TIMED) != 0) {
-                        storeLong(fetchLong(procedurePtr, 8) + time, procedurePtr, 8);
+                        unsigned int nextTime = static_cast<unsigned int>(fetchLong(procedurePtr, 8)) + time;
+                        storeLong(static_cast<int>(nextTime), procedurePtr, 8);
                     }
+                    procedurePtr += sizeof(Procedure);
                 }
                 programListNode = programListNode->next;
-                procedurePtr += sizeof(Procedure);
             }
         }
     }
@@ -3171,7 +3165,7 @@ int programStackPopInteger(Program* program)
 float programStackPopFloat(Program* program)
 {
     ProgramValue programValue = programStackPopValue(program);
-    if (programValue.opcode != VALUE_TYPE_INT) {
+    if (programValue.opcode != VALUE_TYPE_FLOAT) {
         interpretError("float expected, got %x", programValue.opcode);
     }
     return programValue.floatValue;
@@ -3257,9 +3251,10 @@ bool ProgramValue::isEmpty()
     switch (opcode) {
     case VALUE_TYPE_INT:
     case VALUE_TYPE_STRING:
+    case VALUE_TYPE_DYNAMIC_STRING:
         return integerValue == 0;
     case VALUE_TYPE_FLOAT:
-        return floatValue == 0.0;
+        return floatValue == 0.0f;
     case VALUE_TYPE_PTR:
         return pointerValue == nullptr;
     }

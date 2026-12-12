@@ -156,6 +156,7 @@ typedef int(InterpretCheckWaitFunc)(Program* program);
 typedef struct Program {
     char* name;
     unsigned char* data;
+    size_t dataSize;
     struct Program* parent;
     struct Program* child;
     int instructionPointer; // current pos in data
