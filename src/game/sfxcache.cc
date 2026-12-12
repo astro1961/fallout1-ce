@@ -276,10 +276,10 @@ long sfxc_cached_seek(int handle, long offset, int origin)
         assert(false && "Should be unreachable");
     }
 
-    long normalizedOffset = abs(offset);
+    long normalizedOffset = labs(offset);
 
     if (offset >= 0) {
-        long remainingSize = soundEffect->dataSize - soundEffect->position;
+        long remainingSize = soundEffect->dataSize - position;
         if (normalizedOffset > remainingSize) {
             normalizedOffset = remainingSize;
         }
@@ -339,13 +339,17 @@ static int sfxc_effect_load(int tag, int* sizePtr, unsigned char* data)
         return -1;
     }
 
-    int size;
-    sfxl_size_cached(tag, &size);
+    int size = 0;
+    if (sfxl_size_cached(tag, &size) != SFXL_OK || size < 0) {
+        return -1;
+    }
 
-    char* name;
-    sfxl_name(tag, &name);
+    char* name = NULL;
+    if (sfxl_name(tag, &name) != SFXL_OK || name == NULL) {
+        return -1;
+    }
 
-    if (db_read_to_buf(name, data)) {
+    if (db_read_to_buf(name, data, static_cast<size_t>(size)) != 0) {
         mem_free(name);
         return -1;
     }
@@ -384,16 +388,20 @@ static int sfxc_handle_list_create()
 // 0x497698
 static void sfxc_handle_list_destroy()
 {
-    if (sfxc_files_open) {
-        for (int index = 0; index < SOUND_EFFECTS_MAX_COUNT; index++) {
-            SoundEffect* soundEffect = &(sfxc_handle_list[index]);
-            if (!soundEffect->used) {
-                sfxc_cached_close(index);
+    if (sfxc_handle_list != NULL) {
+        if (sfxc_files_open > 0) {
+            for (int index = 0; index < SOUND_EFFECTS_MAX_COUNT; index++) {
+                SoundEffect* soundEffect = &(sfxc_handle_list[index]);
+                if (soundEffect->used) {
+                    sfxc_cached_close(index);
+                }
             }
         }
-    }
 
-    mem_free(sfxc_handle_list);
+        mem_free(sfxc_handle_list);
+        sfxc_handle_list = NULL;
+    }
+    sfxc_files_open = 0;
 }
 
 // 0x4976D0
@@ -427,6 +435,7 @@ static int sfxc_handle_create(int* handlePtr, int tag, void* data, CacheEntry* c
     soundEffect->dataPosition = 0;
 
     soundEffect->data = (unsigned char*)data;
+    sfxc_files_open++;
 
     *handlePtr = index;
 
@@ -436,18 +445,20 @@ static int sfxc_handle_create(int* handlePtr, int tag, void* data, CacheEntry* c
 // 0x497784
 static void sfxc_handle_destroy(int handle)
 {
-    // NOTE: There is an overflow when handle == SOUND_EFFECTS_MAX_COUNT, but
-    // thanks to [sfxc_handle_is_legal] handle will always be less than
-    // [SOUND_EFFECTS_MAX_COUNT].
-    if (handle <= SOUND_EFFECTS_MAX_COUNT) {
-        sfxc_handle_list[handle].used = false;
+    if (sfxc_handle_list != NULL && handle >= 0 && handle < SOUND_EFFECTS_MAX_COUNT) {
+        if (sfxc_handle_list[handle].used) {
+            sfxc_handle_list[handle].used = false;
+            if (sfxc_files_open > 0) {
+                sfxc_files_open--;
+            }
+        }
     }
 }
 
 // 0x49779C
 static bool sfxc_handle_is_legal(int handle)
 {
-    if (handle >= SOUND_EFFECTS_MAX_COUNT) {
+    if (sfxc_handle_list == NULL || handle < 0 || handle >= SOUND_EFFECTS_MAX_COUNT) {
         return false;
     }
 
@@ -488,6 +499,9 @@ static int sfxc_decode(int handle, void* buf, unsigned int size)
     int sampleRate;
     int sampleCount;
     AudioDecoder* ad = Create_AudioDecoder(sfxc_ad_reader, &handle, &channels, &sampleRate, &sampleCount);
+    if (ad == NULL) {
+        return -1;
+    }
 
     if (soundEffect->position != 0) {
         void* temp = mem_malloc(soundEffect->position);

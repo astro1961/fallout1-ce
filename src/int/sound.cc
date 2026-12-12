@@ -289,12 +289,8 @@ static void refreshSoundBuffers(Sound* sound)
     }
     sound->lastPosition = readPos;
 
-    if (sound->fileSize < sound->numBytesRead) {
-        int v3;
-        do {
-            v3 = sound->numBytesRead - sound->fileSize;
-            sound->numBytesRead = v3;
-        } while (v3 > sound->fileSize);
+    if (sound->fileSize > 0 && sound->fileSize < sound->numBytesRead) {
+        sound->numBytesRead = ((sound->numBytesRead - 1) % sound->fileSize) + 1;
     }
 
     int v6 = readPos / sound->dataSize;
@@ -317,29 +313,31 @@ static void refreshSoundBuffers(Sound* sound)
         return;
     }
 
-    void* audioPtr1;
-    void* audioPtr2;
-    unsigned int audioBytes1;
-    unsigned int audioBytes2;
+    void* audioPtr1 = NULL;
+    void* audioPtr2 = NULL;
+    unsigned int audioBytes1 = 0;
+    unsigned int audioBytes2 = 0;
     hr = audioEngineSoundBufferLock(sound->soundBuffer, sound->dataSize * sound->lastUpdate, sound->dataSize * v53, &audioPtr1, &audioBytes1, &audioPtr2, &audioBytes2, 0);
     if (!hr) {
         return;
     }
 
-    if (audioBytes1 + audioBytes2 != sound->dataSize * v53) {
-        debug_printf("locked memory region not big enough, wanted %d (%d * %d), got %d (%d + %d)\n", sound->dataSize * v53, v53, sound->dataSize, audioBytes1 + audioBytes2, audioBytes1, audioBytes2);
-        debug_printf("Resetting readBuffers from %d to %d\n", v53, (audioBytes1 + audioBytes2) / sound->dataSize);
+    if (audioBytes1 + audioBytes2 != static_cast<unsigned int>(sound->dataSize * v53)) {
+        debug_printf("locked memory region not big enough, wanted %d (%d * %d), got %u (%u + %u)\n", sound->dataSize * v53, v53, sound->dataSize, audioBytes1 + audioBytes2, audioBytes1, audioBytes2);
+        debug_printf("Resetting readBuffers from %d to %u\n", v53, (audioBytes1 + audioBytes2) / sound->dataSize);
 
-        v53 = (audioBytes1 + audioBytes2) / sound->dataSize;
+        v53 = static_cast<int>((audioBytes1 + audioBytes2) / sound->dataSize);
         if (v53 < sound->minReadBuffer) {
             debug_printf("No longer above read buffer size, returning\n");
+            audioEngineSoundBufferUnlock(sound->soundBuffer, audioPtr1, 0, audioPtr2, 0);
             return;
         }
     }
     unsigned char* audioPtr = (unsigned char*)audioPtr1;
-    int audioBytes = audioBytes1;
+    int audioBytes = static_cast<int>(audioBytes1);
+    bool usingSecondPtr = false;
     while (--v53 != -1) {
-        int bytesRead;
+        int bytesRead = 0;
         if (sound->soundFlags & 0x0200) {
             bytesRead = sound->dataSize;
             memset(sound->data, 0, bytesRead);
@@ -347,12 +345,20 @@ static void refreshSoundBuffers(Sound* sound)
             int bytesToRead = sound->dataSize;
             if (sound->field_58 != -1) {
                 int pos = sound->io.tell(sound->io.fd);
-                if (bytesToRead + pos > sound->field_58) {
+                if (pos >= sound->field_58) {
+                    bytesToRead = 0;
+                } else if (bytesToRead + pos > sound->field_58) {
                     bytesToRead = sound->field_58 - pos;
                 }
             }
 
-            bytesRead = sound->io.read(sound->io.fd, sound->data, bytesToRead);
+            if (bytesToRead > 0) {
+                int r = sound->io.read(sound->io.fd, sound->data, bytesToRead);
+                if (r > 0) {
+                    bytesRead = r;
+                }
+            }
+
             if (bytesRead < sound->dataSize) {
                 if (!(sound->soundFlags & 0x20) || (sound->soundFlags & 0x0100)) {
                     memset(sound->data + bytesRead, 0, sound->dataSize - bytesRead);
@@ -371,7 +377,10 @@ static void refreshSoundBuffers(Sound* sound)
                                 sound->field_54 = 0;
                                 sound->loops = 0;
                                 sound->soundFlags &= ~0x20;
-                                bytesRead += sound->io.read(sound->io.fd, sound->data + bytesRead, sound->dataSize - bytesRead);
+                                int extra = sound->io.read(sound->io.fd, sound->data + bytesRead, sound->dataSize - bytesRead);
+                                if (extra > 0) {
+                                    bytesRead += extra;
+                                }
                                 break;
                             }
 
@@ -387,34 +396,50 @@ static void refreshSoundBuffers(Sound* sound)
                             bytesToRead = sound->dataSize - bytesRead;
                         } else {
                             int pos = sound->io.tell(sound->io.fd);
-                            if (sound->dataSize + bytesRead + pos <= sound->field_58) {
-                                bytesToRead = sound->dataSize - bytesRead;
+                            if (pos >= sound->field_58) {
+                                bytesToRead = 0;
                             } else {
-                                bytesToRead = sound->field_58 - bytesRead - pos;
+                                bytesToRead = std::min(sound->dataSize - bytesRead, sound->field_58 - pos);
                             }
                         }
 
+                        if (bytesToRead <= 0) {
+                            break;
+                        }
+
                         int v20 = sound->io.read(sound->io.fd, sound->data + bytesRead, bytesToRead);
+                        if (v20 <= 0) {
+                            break;
+                        }
                         bytesRead += v20;
                         if (v20 < bytesToRead) {
                             break;
                         }
+                    }
+
+                    if (bytesRead < sound->dataSize) {
+                        memset(sound->data + bytesRead, 0, sound->dataSize - bytesRead);
+                        sound->soundFlags |= 0x0200;
+                        bytesRead = sound->dataSize;
                     }
                 }
             }
         }
 
         if (bytesRead > audioBytes) {
-            if (audioBytes != 0) {
+            if (audioBytes > 0) {
                 memcpy(audioPtr, sound->data, audioBytes);
             }
 
-            if (audioPtr2 != NULL) {
-                memcpy(audioPtr2, sound->data + audioBytes, bytesRead - audioBytes);
-                audioPtr = (unsigned char*)audioPtr2 + bytesRead - audioBytes;
-                audioBytes = audioBytes2 - bytesRead;
+            int secondCopy = bytesRead - audioBytes;
+            if (!usingSecondPtr && audioPtr2 != NULL && static_cast<unsigned int>(secondCopy) <= audioBytes2) {
+                memcpy(audioPtr2, sound->data + audioBytes, secondCopy);
+                audioPtr = (unsigned char*)audioPtr2 + secondCopy;
+                audioBytes = static_cast<int>(audioBytes2) - secondCopy;
+                usingSecondPtr = true;
             } else {
                 debug_printf("Hm, no second write pointer, but buffer not big enough, this shouldn't happen\n");
+                audioBytes = 0;
             }
         } else {
             memcpy(audioPtr, sound->data, bytesRead);
@@ -461,9 +486,7 @@ void soundClose()
         soundMgrList = next;
     }
 
-    if (gFadeSoundsTimerId != -1) {
-        removeTimedEvent(&gFadeSoundsTimerId);
-    }
+    removeTimedEvent(&gFadeSoundsTimerId);
 
     while (fadeFreeList != NULL) {
         FadeSound* next = fadeFreeList->next;
@@ -486,6 +509,10 @@ Sound* soundAllocate(int type, int soundFlags)
     }
 
     Sound* sound = (Sound*)mallocPtr(sizeof(*sound));
+    if (sound == NULL) {
+        soundErrorno = SOUND_NO_MEMORY_AVAILABLE;
+        return NULL;
+    }
     memset(sound, 0, sizeof(*sound));
 
     memcpy(&(sound->io), &defaultStream, sizeof(defaultStream));
@@ -534,11 +561,15 @@ static int preloadBuffers(Sound* sound)
     unsigned char* buf;
     int bytes_read;
     int result;
-    int v15;
-    unsigned char* v14;
     int size;
 
-    size = sound->io.filelength(sound->io.fd);
+    long fileLen = sound->io.filelength(sound->io.fd);
+    if (fileLen <= 0) {
+        soundErrorno = SOUND_SOS_INVALID_DATA;
+        return soundErrorno;
+    }
+
+    size = static_cast<int>(fileLen);
     sound->fileSize = size;
 
     if ((sound->type & SOUND_TYPE_STREAMING) != 0) {
@@ -546,8 +577,13 @@ static int preloadBuffers(Sound* sound)
             sound->soundFlags |= SOUND_FLAG_0x100 | SOUND_LOOPING;
         }
 
+        if (sound->dataSize <= 0 || sound->numBuffers <= 0) {
+            soundErrorno = SOUND_SOS_INVALID_DATA;
+            return soundErrorno;
+        }
+
         if (sound->numBuffers * sound->dataSize >= size) {
-            if (size / sound->dataSize * sound->dataSize != size) {
+            if (size % sound->dataSize != 0) {
                 size = (size / sound->dataSize + 1) * sound->dataSize;
             }
         } else {
@@ -559,21 +595,25 @@ static int preloadBuffers(Sound* sound)
     }
 
     buf = (unsigned char*)mallocPtr(size);
+    if (buf == NULL) {
+        soundErrorno = SOUND_NO_MEMORY_AVAILABLE;
+        return soundErrorno;
+    }
+
     bytes_read = sound->io.read(sound->io.fd, buf, size);
-    if (bytes_read != size) {
-        if ((sound->soundFlags & SOUND_LOOPING) == 0 || (sound->soundFlags & SOUND_FLAG_0x100) != 0) {
+    if (bytes_read < 0) {
+        bytes_read = 0;
+    }
+    if (bytes_read < size) {
+        if (bytes_read == 0 || (sound->soundFlags & SOUND_LOOPING) == 0 || (sound->soundFlags & SOUND_FLAG_0x100) != 0) {
             memset(buf + bytes_read, 0, size - bytes_read);
         } else {
-            v14 = buf + bytes_read;
-            v15 = bytes_read;
-            while (size - v15 > bytes_read) {
-                memcpy(v14, buf, bytes_read);
-                v15 += bytes_read;
-                v14 += bytes_read;
-            }
-
-            if (v15 < size) {
-                memcpy(v14, buf, size - v15);
+            // Double-copy the loaded prefix to fill the buffer in O(log N) memcpy calls.
+            int filled = bytes_read;
+            while (filled < size) {
+                int copyLen = std::min(filled, size - filled);
+                memcpy(buf + filled, buf, copyLen);
+                filled += copyLen;
             }
         }
     }
@@ -587,6 +627,10 @@ static int preloadBuffers(Sound* sound)
     } else {
         if (sound->data == NULL) {
             sound->data = (unsigned char*)mallocPtr(sound->dataSize);
+            if (sound->data == NULL) {
+                soundErrorno = SOUND_NO_MEMORY_AVAILABLE;
+                return soundErrorno;
+            }
         }
     }
 
@@ -1037,7 +1081,9 @@ int soundVolumeHMItoDirectSound(int volume)
 {
     double normalizedVolume;
 
-    if (volume > VOLUME_MAX) {
+    if (volume < VOLUME_MIN) {
+        volume = VOLUME_MIN;
+    } else if (volume > VOLUME_MAX) {
         volume = VOLUME_MAX;
     }
 
@@ -1305,8 +1351,7 @@ void soundMgrDelete(Sound* sound)
     }
 
     if (sound->soundBuffer != -1) {
-        // NOTE: Uninline.
-        if (!soundPlaying(sound)) {
+        if (soundPlaying(sound)) {
             soundStop(sound);
         }
 
@@ -1405,7 +1450,7 @@ int soundGetPosition(Sound* sound)
         if (readPos < sound->lastPosition) {
             readPos += sound->numBytesRead + sound->numBuffers * sound->dataSize - sound->lastPosition;
         } else {
-            readPos -= sound->lastPosition + sound->numBytesRead;
+            readPos = readPos - sound->lastPosition + sound->numBytesRead;
         }
     }
 
@@ -1510,6 +1555,7 @@ static void fadeSounds()
 
     ptr = fadeHead;
     while (ptr != NULL) {
+        FadeSound* next = ptr->next;
         if ((ptr->currentVolume > ptr->targetVolume || ptr->currentVolume + ptr->deltaVolume < ptr->targetVolume) && (ptr->currentVolume < ptr->targetVolume || ptr->currentVolume + ptr->deltaVolume > ptr->targetVolume)) {
             ptr->currentVolume += ptr->deltaVolume;
             soundVolume(ptr->sound, ptr->currentVolume);
@@ -1535,6 +1581,7 @@ static void fadeSounds()
 
             removeFadeSound(ptr);
         }
+        ptr = next;
     }
 
     if (fadeHead == NULL) {

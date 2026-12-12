@@ -1122,7 +1122,6 @@ int db_fseek(DB_FILE* stream, long offset, int origin)
                         long step = offset - cursor;
                         if (static_cast<size_t>(step) <= stream->chunk_length) {
                             stream->field_20 = stream->field_1C + step;
-                            cursor = offset;
                             break;
                         }
                         cursor += static_cast<long>(stream->chunk_length);
