@@ -499,9 +499,11 @@ void mouse_info()
         y = 0;
     }
 
-    // Adjust for mouse sensitivity while preserving fractional remainder for smooth motion.
-    double scaledX = x * mouse_sensitivity + mouse_remainder_x;
-    double scaledY = y * mouse_sensitivity + mouse_remainder_y;
+    // Normalize relative mouse motion from window viewport scale to logical game coordinates,
+    // then apply mouse sensitivity while preserving fractional remainder for smooth motion.
+    double effectiveSensitivity = mouse_sensitivity / screenGetMouseScale();
+    double scaledX = x * effectiveSensitivity + mouse_remainder_x;
+    double scaledY = y * effectiveSensitivity + mouse_remainder_y;
     x = static_cast<int>(scaledX);
     y = static_cast<int>(scaledY);
     mouse_remainder_x = scaledX - x;

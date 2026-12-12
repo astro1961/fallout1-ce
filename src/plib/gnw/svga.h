@@ -27,6 +27,7 @@ bool svga_init(VideoOptions* video_options);
 void svga_exit();
 int screenGetWidth();
 int screenGetHeight();
+double screenGetMouseScale();
 void handleWindowSizeChanged();
 void renderPresent();
 

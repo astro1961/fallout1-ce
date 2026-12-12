@@ -111,6 +111,9 @@ bool dxinput_read_keyboard_buffer(KeyboardData* keyboardData)
 bool dxinput_mouse_init()
 {
     resetMouseButtons();
+#ifdef SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1");
+#endif
     return SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
 }
 

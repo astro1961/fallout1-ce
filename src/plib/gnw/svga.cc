@@ -172,6 +172,28 @@ int screenGetHeight()
     return rectGetHeight(&scr_size);
 }
 
+double screenGetMouseScale()
+{
+    if (gSdlWindow == NULL) {
+        return 1.0;
+    }
+
+    int windowWidth = 0;
+    int windowHeight = 0;
+    SDL_GetWindowSize(gSdlWindow, &windowWidth, &windowHeight);
+
+    int logicalWidth = screenGetWidth();
+    int logicalHeight = screenGetHeight();
+    if (windowWidth <= 0 || windowHeight <= 0 || logicalWidth <= 0 || logicalHeight <= 0) {
+        return 1.0;
+    }
+
+    double scaleX = static_cast<double>(windowWidth) / static_cast<double>(logicalWidth);
+    double scaleY = static_cast<double>(windowHeight) / static_cast<double>(logicalHeight);
+    double scale = scaleX < scaleY ? scaleX : scaleY;
+    return scale > 0.0 ? scale : 1.0;
+}
+
 static bool createRenderer(int width, int height)
 {
     gSdlRenderer = SDL_CreateRenderer(gSdlWindow, -1, 0);

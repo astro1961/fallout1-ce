@@ -62,16 +62,17 @@ void pushBE32(std::vector<uint8_t>& v, uint32_t x)
     v.push_back(static_cast<uint8_t>(x & 0xFF));
 }
 
-// Build a minimal valid Fallout .INT script image:
-// [0..41]   42-byte preamble (contains code entry at offset 0)
+// Build a valid Fallout 1 .INT script image matching real master.dat layout:
+// [0..41]   42-byte preamble
 // [42..]    proc table (4-byte count + N * 24 bytes)
-//           ident table (4-byte size + names)
-//           static string table (4-byte size + strings)
-//           code section (appended after static strings)
+//           ident table (4-byte size + names + 0xFFFFFFFF terminator)
+//           static string table (0xFFFFFFFF if empty, OR 4-byte size + [uint16 len][chars\0]... + 0xFFFFFFFF)
+//           code section
 struct ScriptBuilder {
     std::vector<uint8_t> code;
     std::vector<std::string> procNames;
     std::vector<uint32_t> procOffsetsInCode; // offset relative to start of code section
+    std::vector<std::string> staticStrings;
 
     void addProc(const std::string& name, uint32_t codeOffset)
     {
@@ -82,11 +83,8 @@ struct ScriptBuilder {
     void writeToFile(const char* path) const
     {
         std::vector<uint8_t> img(42, 0);
-        // Header jump/code starts at offset 0 -> we will set instructionPointer explicitly or jump.
-        // Procedures table at offset 42:
         pushBE32(img, static_cast<uint32_t>(procNames.size()));
 
-        // Build identifier table bytes first to know name offsets.
         std::vector<uint8_t> identPayload;
         std::vector<uint32_t> nameOffsets;
         for (const auto& name : procNames) {
@@ -95,11 +93,32 @@ struct ScriptBuilder {
             identPayload.push_back(0);
         }
 
-        // Static string table: 4-byte length = 4, content "hi\0\0"
-        std::vector<uint8_t> staticStringsPayload = { 'h', 'i', 0, 0 };
+        // Build real static strings section (after 0xFFFFFFFF identifier terminator).
+        std::vector<uint8_t> staticSection;
+        if (staticStrings.empty()) {
+            pushBE32(staticSection, 0xFFFFFFFFu);
+        } else {
+            std::vector<uint8_t> payload;
+            for (const auto& s : staticStrings) {
+                // Fallout 1 pads string entries to even length including NUL.
+                size_t slen = s.size() + 1;
+                if (slen & 1) {
+                    slen++;
+                }
+                pushBE16(payload, static_cast<uint16_t>(slen));
+                payload.insert(payload.end(), s.begin(), s.end());
+                payload.push_back(0);
+                if ((s.size() + 1) & 1) {
+                    payload.push_back(0);
+                }
+            }
+            pushBE32(staticSection, static_cast<uint32_t>(payload.size()));
+            staticSection.insert(staticSection.end(), payload.begin(), payload.end());
+            pushBE32(staticSection, 0xFFFFFFFFu);
+        }
 
         uint32_t codeBase = static_cast<uint32_t>(
-            42 + 4 + procNames.size() * 24 + 4 + identPayload.size() + 4 + staticStringsPayload.size());
+            42 + 4 + procNames.size() * 24 + 4 + identPayload.size() + 4 + staticSection.size());
 
         for (size_t i = 0; i < procNames.size(); ++i) {
             pushBE32(img, nameOffsets[i]);                      // field_0: name offset
@@ -112,9 +131,9 @@ struct ScriptBuilder {
 
         pushBE32(img, static_cast<uint32_t>(identPayload.size()));
         img.insert(img.end(), identPayload.begin(), identPayload.end());
+        pushBE32(img, 0xFFFFFFFFu); // end-of-identifiers sentinel
 
-        pushBE32(img, static_cast<uint32_t>(staticStringsPayload.size()));
-        img.insert(img.end(), staticStringsPayload.begin(), staticStringsPayload.end());
+        img.insert(img.end(), staticSection.begin(), staticSection.end());
 
         assert(img.size() == codeBase);
         img.insert(img.end(), code.begin(), code.end());
@@ -282,6 +301,67 @@ int main()
 
         clearPrograms();
         unlink(path);
+    }
+
+    // 4. Real Fallout 1 .INT static strings layout: empty (0xFFFFFFFF) and populated (like ABEL.INT: "off").
+    {
+        ScriptBuilder emptySb;
+        pushBE16(emptySb.code, OPCODE_EXIT_PROGRAM);
+        emptySb.addProc("start", 0);
+
+        char emptyPath[512];
+        snprintf(emptyPath, sizeof(emptyPath), "%s/empty_str.int", tmpDir);
+        emptySb.writeToFile(emptyPath);
+
+        Program* emptyProg = allocateProgram("empty_str.int");
+        assert(emptyProg != NULL);
+        assert(interpretGetString(emptyProg, RAW_VALUE_TYPE_STATIC_STRING, 6) == NULL);
+        interpretFreeProgram(emptyProg);
+        unlink(emptyPath);
+
+        ScriptBuilder strSb;
+        strSb.staticStrings.push_back("off");
+        pushBE16(strSb.code, OPCODE_EXIT_PROGRAM);
+        strSb.addProc("start", 0);
+
+        char strPath[512];
+        snprintf(strPath, sizeof(strPath), "%s/with_str.int", tmpDir);
+        strSb.writeToFile(strPath);
+
+        Program* strProg = allocateProgram("with_str.int");
+        assert(strProg != NULL);
+        char* s = interpretGetString(strProg, RAW_VALUE_TYPE_STATIC_STRING, 6);
+        assert(s != NULL && strcmp(s, "off") == 0);
+        assert(interpretGetString(strProg, RAW_VALUE_TYPE_STATIC_STRING, 0) == NULL);
+        assert(interpretGetString(strProg, RAW_VALUE_TYPE_STATIC_STRING, 10) == NULL);
+        interpretFreeProgram(strProg);
+        unlink(strPath);
+    }
+
+    // 5. Optional real-asset integration check: load ALL .INT scripts from FO_TEST_MASTER_DAT if set.
+    const char* masterDat = getenv("FO_TEST_MASTER_DAT");
+    if (masterDat != NULL && masterDat[0] != '\0') {
+        DB_DATABASE* realDb = db_init(masterDat, NULL, NULL, 0);
+        assert(realDb != INVALID_DATABASE_HANDLE);
+        assert(db_select(realDb) == 0);
+
+        char** files = NULL;
+        int count = db_get_file_list("scripts\\*.int", &files, NULL, 0);
+        assert(count > 0);
+        int loaded = 0;
+        for (int i = 0; i < count; ++i) {
+            char relPath[256];
+            snprintf(relPath, sizeof(relPath), "scripts\\%s", files[i]);
+            Program* p = allocateProgram(relPath);
+            assert(p != NULL);
+            interpretFreeProgram(p);
+            loaded++;
+        }
+        printf("interpreter_test: loaded %d/%d real .INT scripts from %s\n", loaded, count, masterDat);
+        assert(loaded == count);
+        db_free_file_list(&files, NULL);
+        assert(db_select(db) == 0);
+        assert(db_close(realDb) == 0);
     }
 
     interpretClose();

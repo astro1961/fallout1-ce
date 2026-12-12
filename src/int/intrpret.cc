@@ -523,9 +523,17 @@ Program* allocateProgram(const char* path)
     }
 
     size_t staticStringsOffset = identOffset + 4 + static_cast<size_t>(identTableLen);
-    if (staticStringsOffset + 4 <= dataSize) {
-        int staticStringsLen = fetchLong(data, static_cast<int>(staticStringsOffset));
-        if (staticStringsLen < 0 || staticStringsOffset + 4 + static_cast<size_t>(staticStringsLen) > dataSize) {
+    if (staticStringsOffset + 4 > dataSize) {
+        myfree(data, __FILE__, __LINE__);
+        interpretError("Truncated identifier terminator in %s\n", path);
+        return NULL;
+    }
+
+    size_t staticStringsHeaderOffset = staticStringsOffset + 4;
+    if (staticStringsHeaderOffset + 4 <= dataSize) {
+        uint32_t rawStaticLen = static_cast<uint32_t>(fetchLong(data, static_cast<int>(staticStringsHeaderOffset)));
+        if (rawStaticLen != 0xFFFFFFFFu
+            && static_cast<size_t>(rawStaticLen) > dataSize - (staticStringsHeaderOffset + 4)) {
             myfree(data, __FILE__, __LINE__);
             interpretError("Truncated static string table in %s\n", path);
             return NULL;
@@ -608,11 +616,14 @@ char* interpretGetString(Program* program, opcode_t opcode, int offset)
             return NULL;
         }
         size_t tableOffset = static_cast<size_t>(program->staticStrings - program->data);
-        if (tableOffset + 4 > program->dataSize) {
+        if (tableOffset + 8 > program->dataSize) {
             return NULL;
         }
-        int staticSize = fetchLong(program->staticStrings, 0);
-        if (staticSize <= 0 || offset >= staticSize
+        uint32_t rawStaticLen = static_cast<uint32_t>(fetchLong(program->staticStrings, 4));
+        if (rawStaticLen == 0xFFFFFFFFu || rawStaticLen == 0) {
+            return NULL;
+        }
+        if (offset < 4 || static_cast<size_t>(offset - 4) >= static_cast<size_t>(rawStaticLen)
             || tableOffset + 4 + static_cast<size_t>(offset) >= program->dataSize) {
             return NULL;
         }
@@ -1726,6 +1737,15 @@ static void op_mod(Program* program)
     programStackPushInteger(program, value[1].integerValue % value[0].integerValue);
 }
 
+static bool isTruthyForLogicOp(ProgramValue& value)
+{
+    if (value.opcode == VALUE_TYPE_STRING || value.opcode == VALUE_TYPE_DYNAMIC_STRING) {
+        return true;
+    }
+
+    return !value.isEmpty();
+}
+
 // 0x45E3B8
 static void op_and(Program* program)
 {
@@ -1734,7 +1754,7 @@ static void op_and(Program* program)
         value[arg] = programStackPopValue(program);
     }
 
-    int result = (!value[1].isEmpty() && !value[0].isEmpty()) ? 1 : 0;
+    int result = (isTruthyForLogicOp(value[1]) && isTruthyForLogicOp(value[0])) ? 1 : 0;
     programStackPushInteger(program, result);
 }
 
@@ -1746,7 +1766,7 @@ static void op_or(Program* program)
         value[arg] = programStackPopValue(program);
     }
 
-    int result = (!value[1].isEmpty() || !value[0].isEmpty()) ? 1 : 0;
+    int result = (isTruthyForLogicOp(value[1]) || isTruthyForLogicOp(value[0])) ? 1 : 0;
     programStackPushInteger(program, result);
 }
 
