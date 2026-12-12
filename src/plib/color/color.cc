@@ -181,7 +181,13 @@ Color colorMixMul(Color a, Color b)
 // 0x4BFE74
 int calculateColor(int a1, int a2)
 {
-    return intensityColorTable[a2][a1 >> 9];
+    int intensity = a1 >> 9;
+    if (intensity < 0) {
+        intensity = 0;
+    } else if (intensity > 255) {
+        intensity = 255;
+    }
+    return intensityColorTable[a2 & 0xFF][intensity];
 }
 
 // 0x4BFE8C
@@ -253,7 +259,8 @@ void setSystemPalette(unsigned char* palette)
     unsigned char newPalette[768];
 
     for (int index = 0; index < 768; index++) {
-        newPalette[index] = currentGammaTable[palette[index]];
+        unsigned char c = palette[index] <= 63 ? palette[index] : 63;
+        newPalette[index] = currentGammaTable[c];
         systemCmap[index] = palette[index];
     }
 
@@ -269,20 +276,28 @@ unsigned char* getSystemPalette()
 // 0x4BFFE8
 void setSystemPaletteEntries(unsigned char* palette, int start, int end)
 {
+    if (start < 0 || end < start || end >= 256) {
+        return;
+    }
+
     unsigned char newPalette[768];
 
     int length = end - start + 1;
     for (int index = 0; index < length; index++) {
-        newPalette[index * 3] = currentGammaTable[palette[index * 3]];
-        newPalette[index * 3 + 1] = currentGammaTable[palette[index * 3 + 1]];
-        newPalette[index * 3 + 2] = currentGammaTable[palette[index * 3 + 2]];
+        unsigned char r = palette[index * 3];
+        unsigned char g = palette[index * 3 + 1];
+        unsigned char b = palette[index * 3 + 2];
 
-        systemCmap[start * 3 + index * 3] = palette[index * 3];
-        systemCmap[start * 3 + index * 3 + 1] = palette[index * 3 + 1];
-        systemCmap[start * 3 + index * 3 + 2] = palette[index * 3 + 2];
+        newPalette[index * 3] = currentGammaTable[r <= 63 ? r : 63];
+        newPalette[index * 3 + 1] = currentGammaTable[g <= 63 ? g : 63];
+        newPalette[index * 3 + 2] = currentGammaTable[b <= 63 ? b : 63];
+
+        systemCmap[start * 3 + index * 3] = r;
+        systemCmap[start * 3 + index * 3 + 1] = g;
+        systemCmap[start * 3 + index * 3 + 2] = b;
     }
 
-    GNW95_SetPaletteEntries(newPalette, start, end - start + 1);
+    GNW95_SetPaletteEntries(newPalette, start, length);
 }
 
 // 0x4C00D8
@@ -299,23 +314,22 @@ void getSystemPaletteEntry(int entry, unsigned char* r, unsigned char* g, unsign
 // 0x4C00FC
 static void setIntensityTableColor(int a1)
 {
-    int v1, v2, v3, v4, v5, v6, v7, v8, v9;
+    int rgb = Color2RGB(a1);
+    int v1 = (rgb & 0x7C00) >> 10;
+    int v2 = (rgb & 0x3E0) >> 5;
+    int v3 = (rgb & 0x1F);
 
-    v5 = 0;
+    int v5 = 0;
 
     for (int index = 0; index < 128; index++) {
-        v1 = (Color2RGB(a1) & 0x7C00) >> 10;
-        v2 = (Color2RGB(a1) & 0x3E0) >> 5;
-        v3 = (Color2RGB(a1) & 0x1F);
-
-        v4 = (((v1 * v5) >> 16) << 10) | (((v2 * v5) >> 16) << 5) | ((v3 * v5) >> 16);
+        int v4 = (((v1 * v5) >> 16) << 10) | (((v2 * v5) >> 16) << 5) | ((v3 * v5) >> 16);
         intensityColorTable[a1][index] = colorTable[v4];
 
-        v6 = v1 + (((0x1F - v1) * v5) >> 16);
-        v7 = v2 + (((0x1F - v2) * v5) >> 16);
-        v8 = v3 + (((0x1F - v3) * v5) >> 16);
+        int v6 = v1 + (((0x1F - v1) * v5) >> 16);
+        int v7 = v2 + (((0x1F - v2) * v5) >> 16);
+        int v8 = v3 + (((0x1F - v3) * v5) >> 16);
 
-        v9 = (v6 << 10) | (v7 << 5) | v8;
+        int v9 = (v6 << 10) | (v7 << 5) | v8;
         intensityColorTable[a1][0x7F + index + 1] = colorTable[v9];
 
         v5 += 0x200;
@@ -337,25 +351,23 @@ static void setIntensityTables()
 // 0x4C0248
 static void setMixTableColor(int a1)
 {
-    int i;
-    int v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19;
-    int v20, v21, v22, v23, v24, v25, v26, v27, v28, v29;
+    int rgbA = Color2RGB(a1);
+    int v2 = (rgbA & 0x7C00) >> 10;
+    int v3 = (rgbA & 0x3E0) >> 5;
+    int v4 = (rgbA & 0x1F);
 
-    for (i = 0; i < 256; i++) {
+    for (int i = 0; i < 256; i++) {
         if (mappedColor[a1] && mappedColor[i]) {
-            v2 = (Color2RGB(a1) & 0x7C00) >> 10;
-            v3 = (Color2RGB(a1) & 0x3E0) >> 5;
-            v4 = (Color2RGB(a1) & 0x1F);
+            int rgbI = Color2RGB(i);
+            int v5 = (rgbI & 0x7C00) >> 10;
+            int v6 = (rgbI & 0x3E0) >> 5;
+            int v7 = (rgbI & 0x1F);
 
-            v5 = (Color2RGB(i) & 0x7C00) >> 10;
-            v6 = (Color2RGB(i) & 0x3E0) >> 5;
-            v7 = (Color2RGB(i) & 0x1F);
+            int v8 = v2 + v5;
+            int v9 = v3 + v6;
+            int v10 = v4 + v7;
 
-            v8 = v2 + v5;
-            v9 = v3 + v6;
-            v10 = v4 + v7;
-
-            v11 = v8;
+            int v11 = v8;
 
             if (v9 > v11) {
                 v11 = v9;
@@ -365,15 +377,16 @@ static void setMixTableColor(int a1)
                 v11 = v10;
             }
 
+            int v12;
             if (v11 <= 0x1F) {
                 int paletteIndex = (v8 << 10) | (v9 << 5) | v10;
                 v12 = colorTable[paletteIndex];
             } else {
-                v13 = v11 - 0x1F;
+                int v13 = v11 - 0x1F;
 
-                v14 = v8 - v13;
-                v15 = v9 - v13;
-                v16 = v10 - v13;
+                int v14 = v8 - v13;
+                int v15 = v9 - v13;
+                int v16 = v10 - v13;
 
                 if (v14 < 0) {
                     v14 = 0;
@@ -387,28 +400,20 @@ static void setMixTableColor(int a1)
                     v16 = 0;
                 }
 
-                v17 = (v14 << 10) | (v15 << 5) | v16;
-                v18 = colorTable[v17];
+                int v17 = (v14 << 10) | (v15 << 5) | v16;
+                int v18 = colorTable[v17];
 
-                v19 = (int)((((double)v11 + (-31.0)) * 0.0078125 + 1.0) * 65536.0);
+                int v19 = (int)((((double)v11 + (-31.0)) * 0.0078125 + 1.0) * 65536.0);
                 v12 = calculateColor(v19, v18);
             }
 
             colorMixAddTable[a1][i] = v12;
 
-            v20 = (Color2RGB(a1) & 0x7C00) >> 10;
-            v21 = (Color2RGB(a1) & 0x3E0) >> 5;
-            v22 = (Color2RGB(a1) & 0x1F);
+            int v26 = (v2 * v5) >> 5;
+            int v27 = (v3 * v6) >> 5;
+            int v28 = (v4 * v7) >> 5;
 
-            v23 = (Color2RGB(i) & 0x7C00) >> 10;
-            v24 = (Color2RGB(i) & 0x3E0) >> 5;
-            v25 = (Color2RGB(i) & 0x1F);
-
-            v26 = (v20 * v23) >> 5;
-            v27 = (v21 * v24) >> 5;
-            v28 = (v22 * v25) >> 5;
-
-            v29 = (v26 << 10) | (v27 << 5) | v28;
+            int v29 = (v26 << 10) | (v27 << 5) | v28;
             colorMixMulTable[a1][i] = colorTable[v29];
         } else {
             if (mappedColor[i]) {
@@ -446,19 +451,17 @@ bool loadColorTable(const char* path)
         return false;
     }
 
+    unsigned char rawPalette[768];
+    if (colorRead(handle, rawPalette, sizeof(rawPalette)) != static_cast<int>(sizeof(rawPalette))) {
+        colorClose(handle);
+        errorStr = _aColor_cColorTa;
+        return false;
+    }
+
     for (int index = 0; index < 256; index++) {
-        unsigned char r;
-        unsigned char g;
-        unsigned char b;
-
-        // NOTE: Uninline.
-        colorRead(handle, &r, sizeof(r));
-
-        // NOTE: Uninline.
-        colorRead(handle, &g, sizeof(g));
-
-        // NOTE: Uninline.
-        colorRead(handle, &b, sizeof(b));
+        unsigned char r = rawPalette[index * 3];
+        unsigned char g = rawPalette[index * 3 + 1];
+        unsigned char b = rawPalette[index * 3 + 2];
 
         if (r <= 0x3F && g <= 0x3F && b <= 0x3F) {
             mappedColor[index] = 1;
@@ -474,22 +477,24 @@ bool loadColorTable(const char* path)
         cmap[index * 3 + 2] = b;
     }
 
-    // NOTE: Uninline.
-    colorRead(handle, colorTable, 0x8000);
+    if (colorRead(handle, colorTable, 0x8000) != 0x8000) {
+        colorClose(handle);
+        errorStr = _aColor_cColorTa;
+        return false;
+    }
 
-    unsigned int type;
-    // NOTE: Uninline.
-    colorRead(handle, &type, sizeof(type));
+    unsigned int type = 0;
+    bool hasNewc = (colorRead(handle, &type, sizeof(type)) == static_cast<int>(sizeof(type))) && (type == 'NEWC');
 
-    if (type == 'NEWC') {
-        // NOTE: Uninline.
-        colorRead(handle, intensityColorTable, 0x10000);
-
-        // NOTE: Uninline.
-        colorRead(handle, colorMixAddTable, 0x10000);
-
-        // NOTE: Uninline.
-        colorRead(handle, colorMixMulTable, 0x10000);
+    if (hasNewc) {
+        if (colorRead(handle, intensityColorTable, 0x10000) != 0x10000
+            || colorRead(handle, colorMixAddTable, 0x10000) != 0x10000
+            || colorRead(handle, colorMixMulTable, 0x10000) != 0x10000) {
+            setIntensityTables();
+            for (int index = 0; index < 256; index++) {
+                setMixTableColor(index);
+            }
+        }
     } else {
         setIntensityTables();
 
@@ -547,13 +552,11 @@ static void buildBlendTable(unsigned char* ptr, unsigned char ch)
     int r, g, b;
     int i, j;
     int v12, v14, v16;
-    unsigned char* beg;
 
-    beg = ptr;
-
-    r = (Color2RGB(ch) & 0x7C00) >> 10;
-    g = (Color2RGB(ch) & 0x3E0) >> 5;
-    b = (Color2RGB(ch) & 0x1F);
+    int rgbCh = Color2RGB(ch);
+    r = (rgbCh & 0x7C00) >> 10;
+    g = (rgbCh & 0x3E0) >> 5;
+    b = (rgbCh & 0x1F);
 
     for (i = 0; i < 256; i++) {
         ptr[i] = i;
@@ -616,13 +619,20 @@ static void rebuildColorBlendTables()
 // 0x4C0948
 unsigned char* getColorBlendTable(int ch)
 {
+    if (ch < 0 || ch >= 256) {
+        return NULL;
+    }
+
     unsigned char* ptr;
 
     if (blendTable[ch] == NULL) {
         ptr = (unsigned char*)mallocPtr(4100);
-        *(int*)ptr = 1;
+        if (ptr == NULL) {
+            return NULL;
+        }
+        *(int*)ptr = 0;
         blendTable[ch] = ptr + 4;
-        buildBlendTable(blendTable[ch], ch);
+        buildBlendTable(blendTable[ch], static_cast<unsigned char>(ch));
     }
 
     ptr = blendTable[ch];
@@ -634,11 +644,15 @@ unsigned char* getColorBlendTable(int ch)
 // 0x4C09A8
 void freeColorBlendTable(int a1)
 {
+    if (a1 < 0 || a1 >= 256) {
+        return;
+    }
+
     unsigned char* v2 = blendTable[a1];
     if (v2 != NULL) {
         int* count = (int*)(v2 - sizeof(int));
         *count -= 1;
-        if (*count == 0) {
+        if (*count <= 0) {
             freePtr(count);
             blendTable[a1] = NULL;
         }
@@ -701,6 +715,9 @@ bool colorPushColorPalette()
     }
 
     ColorPaletteStackEntry* entry = (ColorPaletteStackEntry*)malloc(sizeof(*entry));
+    if (entry == NULL) {
+        return false;
+    }
     colorPaletteStack[tos] = entry;
 
     memcpy(entry->mappedColors, mappedColor, sizeof(mappedColor));
@@ -766,14 +783,19 @@ bool initColors()
 void colorsClose()
 {
     for (int index = 0; index < 256; index++) {
-        freeColorBlendTable(index);
+        if (blendTable[index] != NULL) {
+            freePtr(blendTable[index] - sizeof(int));
+            blendTable[index] = NULL;
+        }
     }
 
     for (int index = 0; index < tos; index++) {
         free(colorPaletteStack[index]);
+        colorPaletteStack[index] = NULL;
     }
 
     tos = 0;
+    colorsInited = false;
 }
 
 // 0x4C15E8

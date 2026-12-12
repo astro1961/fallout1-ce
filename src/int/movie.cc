@@ -249,17 +249,13 @@ static bool movieRead(void* handle, void* buf, int count)
 // 0x478464
 static void movie_MVE_ShowFrame(SDL_Surface* surface, int srcWidth, int srcHeight, int srcX, int srcY, int destWidth, int destHeight, int a8, int a9)
 {
-    int v14;
-    int v15;
-
     SDL_Rect srcRect;
     srcRect.x = srcX;
     srcRect.y = srcY;
     srcRect.w = srcWidth;
     srcRect.h = srcHeight;
 
-    v14 = winRect.lrx - winRect.ulx;
-    v15 = winRect.lrx - winRect.ulx + 1;
+    int v15 = winRect.lrx - winRect.ulx + 1;
 
     SDL_Rect destRect;
 
@@ -782,7 +778,7 @@ static void doSubtitle()
 
         win_fill(GNWWin, 0, v2, subtitleW, subtitleH, 0);
 
-        int oldFont;
+        int oldFont = -1;
         if (subtitleFont != -1) {
             oldFont = text_curr();
             text_font(subtitleFont);
@@ -803,7 +799,7 @@ static void doSubtitle()
 
         subtitleList = next;
 
-        if (subtitleFont != -1) {
+        if (oldFont != -1) {
             text_font(oldFont);
         }
     }

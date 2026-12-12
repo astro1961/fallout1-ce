@@ -99,7 +99,7 @@ static void _nfPkDecomp(unsigned char* buf, unsigned char* a2, int a3, int a4, i
 
 static constexpr uint16_t loadUInt16LE(const uint8_t* b);
 static constexpr uint32_t loadUInt32LE(const uint8_t* b);
-static uint8_t getOffset(uint16_t v);
+static ptrdiff_t getOffset(uint16_t v);
 
 // 0x51EBD8
 static int dword_51EBD8 = 0;
@@ -799,8 +799,9 @@ static int _syncWait()
     if (_sync_active) {
         if (((_sync_time + 1000 * compat_timeGetTime()) & 0x80000000) != 0) {
             result = 1;
-            while (((_sync_time + 1000 * compat_timeGetTime()) & 0x80000000) != 0)
-                ;
+            while (((_sync_time + 1000 * compat_timeGetTime()) & 0x80000000) != 0) {
+                SDL_Delay(1);
+            }
         }
         _sync_time += _sync_wait_quanta;
     }
@@ -820,7 +821,7 @@ static void _MVE_sndPause()
 int _MVE_rmStepMovie()
 {
     int v0;
-    unsigned short* v1;
+    unsigned char* v1;
     unsigned int v5;
     int v6;
     int v7;
@@ -830,7 +831,7 @@ int _MVE_rmStepMovie()
     int v11;
     int v12;
     int v13;
-    unsigned short* v3;
+    unsigned char* v3;
     unsigned short* v21;
     int v18;
     int v19;
@@ -838,7 +839,7 @@ int _MVE_rmStepMovie()
     unsigned char* v14;
 
     v0 = _rm_len;
-    v1 = (unsigned short*)_rm_p;
+    v1 = _rm_p;
 
     if (!_rm_active) {
         return -10;
@@ -859,8 +860,8 @@ LABEL_5:
     }
 
     while (1) {
-        v5 = loadUInt32LE((unsigned char*)v1 + v0);
-        v1 = (unsigned short*)((unsigned char*)v1 + v0 + 4);
+        v5 = loadUInt32LE(v1 + v0);
+        v1 = v1 + v0 + 4;
         v0 = v5 & 0xFFFF;
 
         switch ((v5 >> 16) & 0xFF) {
@@ -868,31 +869,31 @@ LABEL_5:
             return -1;
         case 1:
             v0 = 0;
-            v1 = (unsigned short*)_ioNextRecord();
+            v1 = _ioNextRecord();
             goto LABEL_5;
         case 2:
-            if (!_syncInit(v1[0], v1[2])) {
+            if (!_syncInit(loadUInt16LE(v1 + 0), loadUInt16LE(v1 + 4))) {
                 v6 = -3;
-                break;
+                goto done;
             }
             continue;
         case 3:
             if ((v5 >> 24) < 1) {
                 v7 = 0;
             } else {
-                v7 = (v1[1] & 0x04) >> 2;
+                v7 = (loadUInt16LE(v1 + 2) & 0x04) >> 2;
             }
-            v8 = loadUInt32LE((unsigned char*)v1 + 6);
+            v8 = loadUInt32LE(v1 + 6);
             if ((v5 >> 24) == 0) {
                 v8 &= 0xFFFF;
             }
 
-            if (_MVE_sndConfigure(v1[0], v8, v1[1] & 0x01, v1[2], (v1[1] & 0x02) >> 1, v7)) {
+            if (_MVE_sndConfigure(loadUInt16LE(v1 + 0), v8, loadUInt16LE(v1 + 2) & 0x01, loadUInt16LE(v1 + 4), (loadUInt16LE(v1 + 2) & 0x02) >> 1, v7)) {
                 continue;
             }
 
             v6 = -4;
-            break;
+            goto done;
         case 4:
             // initialize audio buffers
             _MVE_sndSync();
@@ -900,17 +901,17 @@ LABEL_5:
         case 5:
             v9 = 0;
             if ((v5 >> 24) >= 2) {
-                v9 = v1[3];
+                v9 = loadUInt16LE(v1 + 6);
             }
 
             v10 = 1;
             if ((v5 >> 24) >= 1) {
-                v10 = v1[2];
+                v10 = loadUInt16LE(v1 + 4);
             }
 
-            if (!_nfConfig(v1[0], v1[1], v10, v9)) {
+            if (!_nfConfig(loadUInt16LE(v1 + 0), loadUInt16LE(v1 + 2), v10, v9)) {
                 v6 = -5;
-                break;
+                goto done;
             }
 
             v11 = 4 * _mveBW / dword_51EBDC & 0xFFFFFFF0;
@@ -925,7 +926,7 @@ LABEL_5:
 
             if (v11 + v12 > _sf_ScreenWidth) {
                 v6 = -6;
-                break;
+                goto done;
             }
 
             v13 = _rm_dy;
@@ -935,12 +936,12 @@ LABEL_5:
 
             if (_mveBH + v13 > _sf_ScreenHeight) {
                 v6 = -6;
-                break;
+                goto done;
             }
 
             if (dword_6B4027 && !dword_6B3680) {
                 v6 = -6;
-                break;
+                goto done;
             }
 
             continue;
@@ -949,43 +950,43 @@ LABEL_5:
 
             v18 = 0;
             if ((v5 >> 24) >= 1) {
-                v18 = v1[2];
+                v18 = loadUInt16LE(v1 + 4);
             }
 
-            v19 = v1[1];
+            v19 = loadUInt16LE(v1 + 2);
             if (v19 == 0 || v21 || dword_6B3680) {
-                _SetPalette_1(v1[0], v19);
+                _SetPalette_1(loadUInt16LE(v1 + 0), v19);
             } else {
-                _SetPalette_(v1[0], v19);
+                _SetPalette_(loadUInt16LE(v1 + 0), v19);
             }
 
             if (v21) {
                 _do_nothing_(_rm_dx, _rm_dy, v21);
-            } else if (!_sync_late || v1[1]) {
+            } else if (!_sync_late || v19) {
                 _sfShowFrame(_rm_dx, _rm_dy, v18);
             } else {
                 _sync_FrameDropped = 1;
                 ++_rm_FrameDropCount;
             }
 
-            v20 = v1[1];
+            v20 = v19;
             if (v20 && !v21 && !dword_6B3680) {
-                _SetPalette_1(v1[0], v20);
+                _SetPalette_1(loadUInt16LE(v1 + 0), v20);
             }
 
-            _rm_p = (unsigned char*)v1;
+            _rm_p = v1;
             _rm_len = v0;
 
             return 0;
         case 8:
         case 9:
             // push data to audio buffers?
-            if (v1[1] & _rm_track_bit) {
-                v14 = (unsigned char*)v1 + 6;
+            if (loadUInt16LE(v1 + 2) & _rm_track_bit) {
+                v14 = v1 + 6;
                 if ((v5 >> 16) != 8) {
                     v14 = NULL;
                 }
-                _CallsSndBuff_Loc(v14, v1[2]);
+                _CallsSndBuff_Loc(v14, loadUInt16LE(v1 + 4));
             }
             continue;
         case 10:
@@ -998,15 +999,15 @@ LABEL_5:
             continue;
         case 11:
             // some kind of palette rotation
-            _palMakeSynthPalette(v1[0], v1[1], v1[2], v1[3], v1[4], v1[5]);
+            _palMakeSynthPalette(loadUInt16LE(v1 + 0), loadUInt16LE(v1 + 2), loadUInt16LE(v1 + 4), loadUInt16LE(v1 + 6), loadUInt16LE(v1 + 8), loadUInt16LE(v1 + 10));
             continue;
         case 12:
             // palette
-            _palLoadPalette((unsigned char*)v1 + 4, v1[0], v1[1]);
+            _palLoadPalette(v1 + 4, loadUInt16LE(v1 + 0), loadUInt16LE(v1 + 2));
             continue;
         case 14:
             // save current position
-            v21 = v1;
+            v21 = (unsigned short*)v1;
             continue;
         case 15:
             // save current position
@@ -1016,24 +1017,24 @@ LABEL_5:
             // decode video chunk
             if ((v5 >> 24) < 3) {
                 v6 = -8;
-                break;
+                goto done;
             }
 
             // swap movie surfaces
-            if (v1[6] & 0x01) {
+            if (loadUInt16LE(v1 + 12) & 0x01) {
                 movieSwapSurfaces();
             }
 
             if (dword_6B4027) {
                 if (dword_51EBD8) {
                     v6 = -8;
-                    break;
+                    goto done;
                 }
 
                 // lock
                 if (!movieLockSurfaces()) {
                     v6 = -12;
-                    break;
+                    goto done;
                 }
 
                 // TODO: Incomplete.
@@ -1049,7 +1050,7 @@ LABEL_5:
                 // lock
                 if (!movieLockSurfaces()) {
                     v6 = -12;
-                    break;
+                    goto done;
                 }
 
                 // TODO: Incomplete.
@@ -1065,7 +1066,7 @@ LABEL_5:
                 // lock
                 if (!movieLockSurfaces()) {
                     v6 = -12;
-                    break;
+                    goto done;
                 }
 
                 // TODO: Incomplete.
@@ -1080,10 +1081,10 @@ LABEL_5:
             // lock
             if (!movieLockSurfaces()) {
                 v6 = -12;
-                break;
+                goto done;
             }
 
-            _nfPkDecomp((unsigned char*)v3, (unsigned char*)&v1[7], v1[2], v1[3], v1[4], v1[5]);
+            _nfPkDecomp(v3, v1 + 14, loadUInt16LE(v1 + 4), loadUInt16LE(v1 + 6), loadUInt16LE(v1 + 8), loadUInt16LE(v1 + 10));
 
             // unlock
             movieUnlockSurfaces();
@@ -1094,6 +1095,7 @@ LABEL_5:
         }
     }
 
+done:
     _MVE_rmEndMovie();
     return v6;
 }
@@ -1798,7 +1800,6 @@ static int _MVE_sndDecompM16(unsigned short* a1, unsigned char* a2, int a3, int 
 
     result = a4;
 
-    v8 = 0;
     for (i = 0; i < a3; i++) {
         v8 = *a2++;
         result += word_51EBE0[v8];
@@ -1819,7 +1820,6 @@ static int _MVE_sndDecompS16(unsigned short* a1, unsigned char* a2, int a3, int 
     v4 = a4 & 0xFFFF;
     v5 = (a4 >> 16) & 0xFFFF;
 
-    v9 = 0;
     for (i = 0; i < a3; i++) {
         v9 = *a2++;
         v4 = (word_51EBE0[v9] + v4) & 0xFFFF;
@@ -1872,7 +1872,6 @@ static void _nfPkDecomp(unsigned char* a1, unsigned char* a2, int a3, int a4, in
     int v7;
     int i;
     int j;
-    ptrdiff_t v10;
     int byte;
     unsigned int value1;
     unsigned int value2;
@@ -1915,25 +1914,30 @@ static void _nfPkDecomp(unsigned char* a1, unsigned char* a2, int a3, int a4, in
                 case 2:
                 case 3:
                 case 4:
-                case 5:
+                case 5: {
+                    unsigned char* srcBase = gMovieDirectDrawSurfaceBuffer2;
+                    ptrdiff_t motionOffset = 0;
                     switch (v7) {
                     case 0:
-                        v10 = gMovieDirectDrawSurfaceBuffer2 - gMovieDirectDrawSurfaceBuffer1;
+                        srcBase = gMovieDirectDrawSurfaceBuffer2;
+                        motionOffset = 0;
                         break;
                     case 2:
                     case 3:
-                        if (1) {
-                            byte = *a2++;
+                        srcBase = gMovieDirectDrawSurfaceBuffer1;
+                        byte = *a2++;
+                        {
                             uint16_t offset = word_51F618[byte];
                             if (v7 == 3) {
                                 offset = ((-(offset & 0xFF)) & 0xFF) | ((-(offset >> 8) & 0xFF) << 8);
                             }
-                            v10 = getOffset(offset);
+                            motionOffset = getOffset(offset);
                         }
                         break;
                     case 4:
                     case 5:
-                        if (1) {
+                        srcBase = gMovieDirectDrawSurfaceBuffer2;
+                        {
                             uint16_t offset;
                             if (v7 == 4) {
                                 byte = *a2++;
@@ -1942,17 +1946,34 @@ static void _nfPkDecomp(unsigned char* a1, unsigned char* a2, int a3, int a4, in
                                 offset = loadUInt16LE(a2);
                                 a2 += 2;
                             }
-
-                            v10 = getOffset(offset) + (gMovieDirectDrawSurfaceBuffer2 - gMovieDirectDrawSurfaceBuffer1);
+                            motionOffset = getOffset(offset);
                         }
                         break;
                     }
 
                     value2 = _mveBW;
+                    ptrdiff_t destOffset = dest - gMovieDirectDrawSurfaceBuffer1;
+                    ptrdiff_t srcOffset = destOffset + motionOffset;
+                    size_t frameSize = static_cast<size_t>(_mveBW) * static_cast<size_t>(_mveBH);
+                    size_t blockSpan = 7 * static_cast<size_t>(value2) + 8;
 
-                    for (i = 0; i < 8; ++i) {
-                        memcpy(dest, dest + v10, 8);
-                        dest += value2;
+                    if (srcBase != NULL && srcOffset >= 0 && static_cast<size_t>(srcOffset) + blockSpan <= frameSize) {
+                        unsigned char* src = srcBase + srcOffset;
+                        if (srcBase == gMovieDirectDrawSurfaceBuffer1) {
+                            for (i = 0; i < 8; ++i) {
+                                memmove(dest, src, 8);
+                                dest += value2;
+                                src += value2;
+                            }
+                        } else {
+                            for (i = 0; i < 8; ++i) {
+                                memcpy(dest, src, 8);
+                                dest += value2;
+                                src += value2;
+                            }
+                        }
+                    } else {
+                        dest += value2 * 8;
                     }
 
                     dest -= value2;
@@ -1960,6 +1981,7 @@ static void _nfPkDecomp(unsigned char* a1, unsigned char* a2, int a3, int a4, in
                     dest -= var_10;
 
                     break;
+                }
                 case 6:
                     nibbles[0] += 2;
                     while (nibbles[0]--) {
@@ -2681,8 +2703,6 @@ static void _nfPkDecomp(unsigned char* a1, unsigned char* a2, int a3, int a4, in
                     dest -= var_10;
                     break;
                 case 12:
-                    value2 = _mveBW;
-
                     for (i = 0; i < 4; i++) {
                         byte = a2[i * 4 + 0];
                         value1 = byte | (byte << 8);
@@ -2802,9 +2822,9 @@ constexpr uint32_t loadUInt32LE(const uint8_t* b)
     return (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0];
 }
 
-uint8_t getOffset(uint16_t v)
+static ptrdiff_t getOffset(uint16_t v)
 {
-    return static_cast<int8_t>(v & 0xFF) + dword_51F018[v >> 8];
+    return static_cast<ptrdiff_t>(static_cast<int8_t>(v & 0xFF)) + static_cast<ptrdiff_t>(dword_51F018[v >> 8]);
 }
 
 } // namespace fallout
