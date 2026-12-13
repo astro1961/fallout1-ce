@@ -544,6 +544,17 @@ int pipboy(int intent)
 
         int keyCode = get_input();
 
+        if (keyCode == -1 && (mouse_get_buttons() & MOUSE_EVENT_WHEEL) != 0) {
+            int wheelX = 0;
+            int wheelY = 0;
+            mouseGetWheel(&wheelX, &wheelY);
+            if (wheelY > 0) {
+                keyCode = KEY_PAGE_UP;
+            } else if (wheelY < 0) {
+                keyCode = KEY_PAGE_DOWN;
+            }
+        }
+
         if (intent == PIPBOY_OPEN_INTENT_REST) {
             keyCode = 504;
             intent = PIPBOY_OPEN_INTENT_UNSPECIFIED;

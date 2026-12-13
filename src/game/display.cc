@@ -388,4 +388,17 @@ void display_enable()
     }
 }
 
+bool display_is_mouse_over()
+{
+    if (!disp_init || !display_enabled || interfaceWindow == -1 || intface_is_hidden()) {
+        return false;
+    }
+
+    int mouseX = 0;
+    int mouseY = 0;
+    mouseGetPositionInWindow(interfaceWindow, &mouseX, &mouseY);
+    return mouseX >= disp_rect.ulx && mouseX <= disp_rect.lrx
+        && mouseY >= disp_rect.uly && mouseY <= disp_rect.lry;
+}
+
 } // namespace fallout

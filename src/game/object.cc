@@ -217,7 +217,50 @@ static int light_blocked[6][36];
 static int light_offsets[2][6][36];
 
 // 0x638150
-static Object* outlinedObjects[100];
+static constexpr int kMaxOutlinedObjects = 256;
+static Object* outlinedObjects[kMaxOutlinedObjects];
+static bool gItemHighlightActive = false;
+
+static int getTransientLootOutline(Object* object)
+{
+    if (!gItemHighlightActive || object == NULL || object == obj_dude || object == obj_egg || object->pid == -1) {
+        return 0;
+    }
+
+    if ((object->flags & (OBJECT_HIDDEN | OBJECT_NO_HIGHLIGHT)) != 0) {
+        return 0;
+    }
+
+    if ((object->outline & OUTLINE_TYPE_MASK) != 0) {
+        return 0;
+    }
+
+    int pidType = PID_TYPE(object->pid);
+    if (pidType == OBJ_TYPE_ITEM) {
+        if (item_get_type(object) == ITEM_TYPE_CONTAINER) {
+            return object->data.inventory.length > 0 ? OUTLINE_TYPE_ITEM : 0;
+        }
+        return OUTLINE_TYPE_ITEM;
+    }
+
+    if (pidType == OBJ_TYPE_CRITTER) {
+        if ((object->data.critter.combat.results & DAM_DEAD) != 0 && object->data.inventory.length > 0) {
+            return OUTLINE_TYPE_4;
+        }
+    }
+
+    return 0;
+}
+
+void obj_set_item_highlight_mode(bool enabled)
+{
+    gItemHighlightActive = enabled;
+}
+
+bool obj_get_item_highlight_mode()
+{
+    return gItemHighlightActive;
+}
 
 // 0x6382E0
 static Rect buf_rect;
@@ -357,6 +400,7 @@ int obj_init(unsigned char* buf, int width, int height, int pitch)
 // 0x47A810
 void obj_reset()
 {
+    gItemHighlightActive = false;
     if (objInitialized) {
         text_object_reset();
         obj_remove_all();
@@ -368,6 +412,7 @@ void obj_reset()
 // 0x47A840
 void obj_exit()
 {
+    gItemHighlightActive = false;
     if (objInitialized) {
         obj_dude->flags &= ~OBJECT_NO_REMOVE;
         obj_egg->flags &= ~OBJECT_NO_REMOVE;
@@ -815,9 +860,11 @@ void obj_render_pre_roof(Rect* rect, int elevation)
                         obj_render_object(objectListNode->obj, &updatedRect, lightIntensity);
 
                         if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
-                            if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && outlineCount < 100) {
+                            if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && outlineCount < kMaxOutlinedObjects) {
                                 outlinedObjects[outlineCount++] = objectListNode->obj;
                             }
+                        } else if (getTransientLootOutline(objectListNode->obj) != 0 && outlineCount < kMaxOutlinedObjects) {
+                            outlinedObjects[outlineCount++] = objectListNode->obj;
                         }
                     }
                 }
@@ -850,9 +897,11 @@ void obj_render_pre_roof(Rect* rect, int elevation)
                     obj_render_object(object, &updatedRect, lightIntensity);
 
                     if ((objectListNode->obj->outline & OUTLINE_TYPE_MASK) != 0) {
-                        if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && outlineCount < 100) {
+                        if ((objectListNode->obj->outline & OUTLINE_DISABLED) == 0 && outlineCount < kMaxOutlinedObjects) {
                             outlinedObjects[outlineCount++] = objectListNode->obj;
                         }
+                    } else if (getTransientLootOutline(object) != 0 && outlineCount < kMaxOutlinedObjects) {
+                        outlinedObjects[outlineCount++] = object;
                     }
                 }
             }
@@ -4448,8 +4497,11 @@ static void obj_render_outline(Object* object, Rect* rect)
         unsigned char color;
         unsigned char* v47 = NULL;
         unsigned char* v48 = NULL;
-        int v53 = object->outline & OUTLINE_PALETTED;
-        int outlineType = object->outline & OUTLINE_TYPE_MASK;
+        int effectiveOutline = (object->outline & OUTLINE_TYPE_MASK) != 0
+            ? object->outline
+            : getTransientLootOutline(object);
+        int v53 = effectiveOutline & OUTLINE_PALETTED;
+        int outlineType = effectiveOutline & OUTLINE_TYPE_MASK;
         int v43;
         int v44;
 

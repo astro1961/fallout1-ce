@@ -2255,6 +2255,8 @@ static int gdialog_review()
 
         int keyCode = get_input();
 
+        convertMouseWheelToArrowKey(&keyCode);
+
         if (keyCode == KEY_ESCAPE) {
             break;
         }

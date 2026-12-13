@@ -16,6 +16,7 @@ void display_arrow_down(int btn, int keyCode);
 void display_arrow_restore(int btn, int keyCode);
 void display_disable();
 void display_enable();
+bool display_is_mouse_over();
 
 } // namespace fallout
 
