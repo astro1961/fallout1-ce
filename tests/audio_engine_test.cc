@@ -93,9 +93,14 @@ int main()
 
     // Re-init after exit must work cleanly with all slots available.
     assert(audioEngineInit());
-    int buf2 = audioEngineCreateSoundBuffer(1024, 8, 1, 22050);
-    assert(buf2 == 0);
-    assert(audioEngineSoundBufferRelease(buf2));
+    int slots[24];
+    for (int i = 0; i < 24; ++i) {
+        slots[i] = audioEngineCreateSoundBuffer(1024, 16, 1, 22050);
+        assert(slots[i] == i);
+    }
+    for (int i = 0; i < 24; ++i) {
+        assert(audioEngineSoundBufferRelease(slots[i]));
+    }
     audioEngineExit();
 
     return 0;

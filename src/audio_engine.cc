@@ -11,7 +11,7 @@
 
 namespace fallout {
 
-#define AUDIO_ENGINE_SOUND_BUFFERS 8
+#define AUDIO_ENGINE_SOUND_BUFFERS 32
 
 struct AudioEngineSoundBuffer {
     bool active = false;
@@ -205,7 +205,7 @@ bool audioEngineInit()
 
     SDL_AudioSpec desiredSpec;
     SDL_zero(desiredSpec);
-    desiredSpec.freq = 22050;
+    desiredSpec.freq = 48000;
     desiredSpec.format = AUDIO_S16;
     desiredSpec.channels = 2;
     desiredSpec.samples = 1024;
