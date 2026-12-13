@@ -128,10 +128,98 @@ static void testFpsLimiter()
     assert(elapsedMs >= 9.0 && elapsedMs < 50.0);
 }
 
+static void testVgaDacExpansion()
+{
+    assert(svgaExpandVgaChannel(0) == 0);
+    assert(svgaExpandVgaChannel(32) == 130);
+    assert(svgaExpandVgaChannel(63) == 255);
+    // Bits above 6-bit are masked cleanly.
+    assert(svgaExpandVgaChannel(0xFF) == 255);
+    assert(svgaExpandVgaChannel(0x40) == 0);
+
+    // Strictly monotonic across all 64 VGA DAC levels.
+    for (int i = 1; i < 64; ++i) {
+        assert(svgaExpandVgaChannel(static_cast<unsigned char>(i)) > svgaExpandVgaChannel(static_cast<unsigned char>(i - 1)));
+    }
+}
+
+static void testResolutionAndAutoScale()
+{
+    int lw = 0, lh = 0, ww = 0, wh = 0;
+
+    // 1600x1000 logical display (e.g. 2560x1600 @ 1.6x Wayland) with auto scale -> 800x500 (2x).
+    svgaResolveResolution(0, 0, 0, 1600, 1000, &lw, &lh, &ww, &wh);
+    assert(lw == 800 && lh == 500 && ww == 1600 && wh == 1000);
+
+    // 2560x1600 physical display with auto scale -> 852x532 (3x, even dimensions).
+    svgaResolveResolution(0, 0, 0, 2560, 1600, &lw, &lh, &ww, &wh);
+    assert(lw == 852 && lh == 532);
+    assert((lw & 1) == 0 && (lh & 1) == 0);
+
+    // 1920x1080 with auto scale -> 960x540 (exact 2x).
+    svgaResolveResolution(0, 0, 0, 1920, 1080, &lw, &lh, &ww, &wh);
+    assert(lw == 960 && lh == 540 && ww == 1920 && wh == 1080);
+
+    // 3840x2160 (4K) with auto scale -> 960x540 (exact 4x).
+    svgaResolveResolution(0, 0, 0, 3840, 2160, &lw, &lh, &ww, &wh);
+    assert(lw == 960 && lh == 540 && ww == 3840 && wh == 2160);
+
+    // Legacy 1440x960 with SCALE_2X=1 (reqScale=2) -> 720x480.
+    svgaResolveResolution(1440, 960, 2, 1600, 1000, &lw, &lh, &ww, &wh);
+    assert(lw == 720 && lh == 480 && ww == 1440 && wh == 960);
+
+    // Explicit SCALE_FACTOR=1 -> native wide tactical view.
+    svgaResolveResolution(0, 0, 1, 1600, 1000, &lw, &lh, &ww, &wh);
+    assert(lw == 1600 && lh == 1000 && ww == 1600 && wh == 1000);
+
+    // Sub-minimum requested size safely clamps to 640x480.
+    svgaResolveResolution(320, 200, 2, 1600, 1000, &lw, &lh, &ww, &wh);
+    assert(lw == 640 && lh == 480);
+}
+
+static void testSharpPresentLayout()
+{
+    SvgaPresentLayout layout;
+
+    // Fractional 1.6x HiDPI (800x500 -> 2560x1600): needs sharp integer prescale.
+    svgaComputePresentLayout(800, 500, 2560, 1600, VIDEO_SCALE_FILTER_SHARP, 4096, 4096, &layout);
+    assert(layout.destRect.x == 0 && layout.destRect.y == 0);
+    assert(layout.destRect.w == 2560 && layout.destRect.h == 1600);
+    assert(layout.usePrescale);
+    assert(layout.prescaleFactor == 4);
+
+    // Exact integer multiple (960x540 -> 1920x1080): skips unnecessary prescale target.
+    svgaComputePresentLayout(960, 540, 1920, 1080, VIDEO_SCALE_FILTER_SHARP, 4096, 4096, &layout);
+    assert(layout.destRect.x == 0 && layout.destRect.y == 0);
+    assert(layout.destRect.w == 1920 && layout.destRect.h == 1080);
+    assert(!layout.usePrescale);
+    assert(layout.prescaleFactor == 1);
+
+    // 4:3 movie crop (640x480 -> 2560x1600): pillarboxed centered 4:3 with sharp prescale.
+    svgaComputePresentLayout(640, 480, 2560, 1600, VIDEO_SCALE_FILTER_SHARP, 4096, 4096, &layout);
+    assert(layout.destRect.y == 0 && layout.destRect.h == 1600);
+    assert(layout.destRect.w == 2133);
+    assert(layout.destRect.x == (2560 - 2133) / 2);
+    assert(layout.usePrescale && layout.prescaleFactor == 4);
+
+    // Integer filter mode (800x500 -> 2560x1600): exact 3x = 2400x1500 centered.
+    svgaComputePresentLayout(800, 500, 2560, 1600, VIDEO_SCALE_FILTER_INTEGER, 4096, 4096, &layout);
+    assert(layout.destRect.w == 2400 && layout.destRect.h == 1500);
+    assert(layout.destRect.x == 80 && layout.destRect.y == 50);
+    assert(!layout.usePrescale);
+
+    // Max texture size cap (maxTexW=2048 limits 800x500 prescale to 2x).
+    svgaComputePresentLayout(800, 500, 2560, 1600, VIDEO_SCALE_FILTER_SHARP, 2048, 2048, &layout);
+    assert(layout.usePrescale && layout.prescaleFactor == 2);
+}
+
 int main()
 {
     testDirtyRectTracking();
     testIndexedTo32Blit();
     testFpsLimiter();
+    testVgaDacExpansion();
+    testResolutionAndAutoScale();
+    testSharpPresentLayout();
     return 0;
 }

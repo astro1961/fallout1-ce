@@ -146,22 +146,22 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
     win_set_minimized_title(windowTitle);
 
     VideoOptions video_options;
-    video_options.width = 640;
-    video_options.height = 480;
+    video_options.width = 0;
+    video_options.height = 0;
     video_options.fullscreen = true;
-    video_options.scale = 1;
+    video_options.scale = 0;
 
     Config resolutionConfig;
     if (config_init(&resolutionConfig)) {
         if (config_load(&resolutionConfig, "f1_res.ini", false)) {
-            int screenWidth;
+            int screenWidth = 0;
             if (config_get_value(&resolutionConfig, "MAIN", "SCR_WIDTH", &screenWidth)) {
-                video_options.width = std::max(screenWidth, 640);
+                video_options.width = screenWidth > 0 ? std::max(screenWidth, 640) : 0;
             }
 
-            int screenHeight;
+            int screenHeight = 0;
             if (config_get_value(&resolutionConfig, "MAIN", "SCR_HEIGHT", &screenHeight)) {
-                video_options.height = std::max(screenHeight, 480);
+                video_options.height = screenHeight > 0 ? std::max(screenHeight, 480) : 0;
             }
 
             bool windowed;
@@ -169,13 +169,21 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
                 video_options.fullscreen = !windowed;
             }
 
-            int scaleValue;
-            if (config_get_value(&resolutionConfig, "MAIN", "SCALE_2X", &scaleValue) && scaleValue > 0) {
-                int candidateScale = scaleValue + 1;
-                if (video_options.width / candidateScale >= 640 && video_options.height / candidateScale >= 480) {
-                    video_options.scale = candidateScale;
-                    video_options.width /= video_options.scale;
-                    video_options.height /= video_options.scale;
+            // Prefer new SCALE_FACTOR=auto|1|2|3|4; fall back to legacy SCALE_2X for compatibility.
+            char* scaleFactorStr = NULL;
+            if (config_get_string(&resolutionConfig, "MAIN", "SCALE_FACTOR", &scaleFactorStr) && scaleFactorStr != NULL) {
+                if (compat_stricmp(scaleFactorStr, "auto") == 0) {
+                    video_options.scale = 0;
+                } else {
+                    int parsedScale = atoi(scaleFactorStr);
+                    if (parsedScale >= 1) {
+                        video_options.scale = parsedScale;
+                    }
+                }
+            } else {
+                int scaleValue = 0;
+                if (config_get_value(&resolutionConfig, "MAIN", "SCALE_2X", &scaleValue)) {
+                    video_options.scale = scaleValue > 0 ? (scaleValue + 1) : 1;
                 }
             }
 
@@ -187,6 +195,19 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
             int fpsLimit;
             if (config_get_value(&resolutionConfig, "MAIN", "FPS_LIMIT", &fpsLimit) && fpsLimit >= 0) {
                 video_options.fpsLimit = fpsLimit;
+            }
+
+            char* scaleFilterStr = NULL;
+            if (config_get_string(&resolutionConfig, "MAIN", "SCALE_FILTER", &scaleFilterStr) && scaleFilterStr != NULL) {
+                if (compat_stricmp(scaleFilterStr, "sharp") == 0) {
+                    video_options.scaleFilter = VIDEO_SCALE_FILTER_SHARP;
+                } else if (compat_stricmp(scaleFilterStr, "nearest") == 0) {
+                    video_options.scaleFilter = VIDEO_SCALE_FILTER_NEAREST;
+                } else if (compat_stricmp(scaleFilterStr, "linear") == 0) {
+                    video_options.scaleFilter = VIDEO_SCALE_FILTER_LINEAR;
+                } else if (compat_stricmp(scaleFilterStr, "integer") == 0) {
+                    video_options.scaleFilter = VIDEO_SCALE_FILTER_INTEGER;
+                }
             }
 
             char* rendererName = NULL;

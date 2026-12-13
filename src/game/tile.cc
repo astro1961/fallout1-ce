@@ -514,7 +514,15 @@ int tile_set_center(int tile, int flags)
 
             if (dx > abs(dudeScreenX - tile_offx)
                 || dy > abs(dudeScreenY - tile_offy)) {
-                if (dx >= 480 || dy >= 400) {
+                int maxDx = buf_width * 3 / 4;
+                if (maxDx < 480) {
+                    maxDx = 480;
+                }
+                int maxDy = buf_length;
+                if (maxDy < 400) {
+                    maxDy = 400;
+                }
+                if (dx >= maxDx || dy >= maxDy) {
                     return -1;
                 }
             }

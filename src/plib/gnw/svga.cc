@@ -1,5 +1,7 @@
 #include "plib/gnw/svga.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string.h>
 
 #include "plib/gnw/gnw.h"
@@ -13,6 +15,9 @@ static bool createRenderer(int width, int height);
 static void destroyRenderer();
 static void rebuildPaletteLut();
 static void uploadDirtyRect();
+static void ensurePrescaleTexture(int width, int height);
+static void destroyPrescaleTexture();
+static void getActiveSourceRect(SDL_Rect* outRect);
 
 // screen rect
 Rect scr_size;
@@ -26,10 +31,20 @@ SDL_Renderer* gSdlRenderer = NULL;
 SDL_Texture* gSdlTexture = NULL;
 
 static SDL_PixelFormat* gTexturePixelFormat = NULL;
+static SDL_Texture* gPrescaleTexture = NULL;
+static int gPrescaleTexWidth = 0;
+static int gPrescaleTexHeight = 0;
+static bool gRendererSupportsTarget = false;
+static int gMaxTextureWidth = 4096;
+static int gMaxTextureHeight = 4096;
+
 static SDL_Color gPaletteColors[256];
 static uint32_t gPaletteLut[256];
 static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
+static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
+static bool gCropEnabled = false;
+static SDL_Rect gCropRect = { 0, 0, 0, 0 };
 
 static int gLastOutputWidth = 0;
 static int gLastOutputHeight = 0;
@@ -132,6 +147,180 @@ void svgaBlitIndexedTo32(
     }
 }
 
+Uint8 svgaExpandVgaChannel(unsigned char value6Bit)
+{
+    unsigned char c = value6Bit & 0x3Fu;
+    return static_cast<Uint8>((c << 2) | (c >> 4));
+}
+
+int svgaComputeAutoScale(int targetW, int targetH)
+{
+    // Pick the largest integer scale (up to 4) that yields a comfortable widescreen
+    // logical canvas (>= 768x480) so classic 640x480 dialogs/fonts stay large & crisp.
+    for (int s = 4; s >= 2; --s) {
+        if (targetW / s >= 768 && targetH / s >= 480) {
+            return s;
+        }
+    }
+
+    // Fallback to classic >= 640x480 minimum if display is narrower (e.g. 1440x960 -> 720x480).
+    for (int s = 4; s >= 2; --s) {
+        if (targetW / s >= 640 && targetH / s >= 480) {
+            return s;
+        }
+    }
+
+    return 1;
+}
+
+void svgaResolveResolution(
+    int reqW,
+    int reqH,
+    int reqScale,
+    int displayW,
+    int displayH,
+    int* outLogicalW,
+    int* outLogicalH,
+    int* outWindowW,
+    int* outWindowH)
+{
+    int baseW = reqW > 0 ? reqW : (displayW > 0 ? displayW : 640);
+    int baseH = reqH > 0 ? reqH : (displayH > 0 ? displayH : 480);
+
+    if (baseW < 640) {
+        baseW = 640;
+    }
+    if (baseH < 480) {
+        baseH = 480;
+    }
+
+    int scale = reqScale;
+    if (scale <= 0) {
+        scale = svgaComputeAutoScale(baseW, baseH);
+    } else if (scale > 4) {
+        scale = 4;
+    }
+
+    while (scale > 1 && (baseW / scale < 640 || baseH / scale < 480)) {
+        scale--;
+    }
+
+    int logicalW = baseW / scale;
+    int logicalH = baseH / scale;
+
+    // Keep even dimensions for clean centering & alignment.
+    logicalW &= ~1;
+    logicalH &= ~1;
+    if (logicalW < 640) {
+        logicalW = 640;
+    }
+    if (logicalH < 480) {
+        logicalH = 480;
+    }
+
+    int windowW = logicalW * scale;
+    int windowH = logicalH * scale;
+    if (displayW > 0 && windowW > displayW) {
+        windowW = displayW;
+    }
+    if (displayH > 0 && windowH > displayH) {
+        windowH = displayH;
+    }
+
+    if (outLogicalW != NULL) {
+        *outLogicalW = logicalW;
+    }
+    if (outLogicalH != NULL) {
+        *outLogicalH = logicalH;
+    }
+    if (outWindowW != NULL) {
+        *outWindowW = windowW;
+    }
+    if (outWindowH != NULL) {
+        *outWindowH = windowH;
+    }
+}
+
+void svgaComputePresentLayout(
+    int srcW,
+    int srcH,
+    int outW,
+    int outH,
+    VideoScaleFilter filter,
+    int maxTexW,
+    int maxTexH,
+    SvgaPresentLayout* layout)
+{
+    if (layout == NULL) {
+        return;
+    }
+
+    layout->destRect = { 0, 0, outW > 0 ? outW : 1, outH > 0 ? outH : 1 };
+    layout->prescaleFactor = 1;
+    layout->usePrescale = false;
+
+    if (srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0) {
+        return;
+    }
+
+    int destW = outW;
+    int destH = outH;
+
+    if (filter == VIDEO_SCALE_FILTER_INTEGER && outW >= srcW && outH >= srcH) {
+        int factor = std::min(outW / srcW, outH / srcH);
+        if (factor < 1) {
+            factor = 1;
+        }
+        destW = srcW * factor;
+        destH = srcH * factor;
+    } else {
+        double scaleX = static_cast<double>(outW) / static_cast<double>(srcW);
+        double scaleY = static_cast<double>(outH) / static_cast<double>(srcH);
+        double scale = scaleX < scaleY ? scaleX : scaleY;
+        destW = static_cast<int>(std::lround(static_cast<double>(srcW) * scale));
+        destH = static_cast<int>(std::lround(static_cast<double>(srcH) * scale));
+        if (destW > outW) {
+            destW = outW;
+        }
+        if (destH > outH) {
+            destH = outH;
+        }
+        if (destW < 1) {
+            destW = 1;
+        }
+        if (destH < 1) {
+            destH = 1;
+        }
+    }
+
+    layout->destRect.x = (outW - destW) / 2;
+    layout->destRect.y = (outH - destH) / 2;
+    layout->destRect.w = destW;
+    layout->destRect.h = destH;
+
+    if (filter == VIDEO_SCALE_FILTER_SHARP && destW > srcW && destH > srcH) {
+        bool exactInteger = (destW % srcW == 0) && (destH % srcH == 0);
+        if (!exactInteger) {
+            int kx = (destW + srcW - 1) / srcW;
+            int ky = (destH + srcH - 1) / srcH;
+            int k = std::min(kx, ky);
+            if (k < 2) {
+                k = 2;
+            }
+            if (k > 4) {
+                k = 4;
+            }
+            while (k > 1 && ((maxTexW > 0 && srcW * k > maxTexW) || (maxTexH > 0 && srcH * k > maxTexH))) {
+                k--;
+            }
+            if (k >= 2) {
+                layout->prescaleFactor = k;
+                layout->usePrescale = true;
+            }
+        }
+    }
+}
+
 static void rebuildPaletteLut()
 {
     if (gTexturePixelFormat == NULL) {
@@ -154,6 +343,40 @@ void screenMarkFullDirty()
     svgaDirtyRectMarkFull(&gDirtyRect, screenGetWidth(), screenGetHeight());
 }
 
+void screenSetPresentationCrop(int x, int y, int width, int height)
+{
+    int scrW = screenGetWidth();
+    int scrH = screenGetHeight();
+    if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > scrW || y + height > scrH) {
+        gCropEnabled = false;
+        return;
+    }
+
+    gCropRect.x = x;
+    gCropRect.y = y;
+    gCropRect.w = width;
+    gCropRect.h = height;
+    gCropEnabled = true;
+}
+
+void screenClearPresentationCrop()
+{
+    gCropEnabled = false;
+}
+
+static void getActiveSourceRect(SDL_Rect* outRect)
+{
+    if (gCropEnabled && gCropRect.w > 0 && gCropRect.h > 0) {
+        *outRect = gCropRect;
+        return;
+    }
+
+    outRect->x = 0;
+    outRect->y = 0;
+    outRect->w = screenGetWidth();
+    outRect->h = screenGetHeight();
+}
+
 // 0x4CB310
 void GNW95_SetPaletteEntries(unsigned char* palette, int start, int count)
 {
@@ -167,9 +390,9 @@ void GNW95_SetPaletteEntries(unsigned char* palette, int start, int count)
 
     for (int index = 0; index < count; index++) {
         SDL_Color& c = gPaletteColors[start + index];
-        c.r = palette[index * 3] << 2;
-        c.g = palette[index * 3 + 1] << 2;
-        c.b = palette[index * 3 + 2] << 2;
+        c.r = svgaExpandVgaChannel(palette[index * 3]);
+        c.g = svgaExpandVgaChannel(palette[index * 3 + 1]);
+        c.b = svgaExpandVgaChannel(palette[index * 3 + 2]);
         c.a = 255;
         if (gTexturePixelFormat != NULL) {
             gPaletteLut[start + index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
@@ -192,9 +415,9 @@ void GNW95_SetPalette(unsigned char* palette)
 
     for (int index = 0; index < 256; index++) {
         SDL_Color& c = gPaletteColors[index];
-        c.r = palette[index * 3] << 2;
-        c.g = palette[index * 3 + 1] << 2;
-        c.b = palette[index * 3 + 2] << 2;
+        c.r = svgaExpandVgaChannel(palette[index * 3]);
+        c.g = svgaExpandVgaChannel(palette[index * 3 + 1]);
+        c.b = svgaExpandVgaChannel(palette[index * 3 + 2]);
         c.a = 255;
         if (gTexturePixelFormat != NULL) {
             gPaletteLut[index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
@@ -233,6 +456,8 @@ void GNW95_ShowRect(unsigned char* src, unsigned int srcPitch, unsigned int a3, 
 bool svga_init(VideoOptions* video_options)
 {
     gVsyncEnabled = video_options->vsync;
+    gScaleFilter = video_options->scaleFilter;
+    gCropEnabled = false;
     sharedFpsLimiter.setFps(video_options->fpsLimit > 0 ? static_cast<unsigned int>(video_options->fpsLimit) : 0);
 
     // Let SDL2 auto-select the best native GPU backend (OpenGL/Vulkan/Metal/D3D11)
@@ -245,23 +470,58 @@ bool svga_init(VideoOptions* video_options)
         return false;
     }
 
-    Uint32 windowFlags = SDL_WINDOW_ALLOW_HIGHDPI;
-
-    if (video_options->fullscreen) {
-        windowFlags |= SDL_WINDOW_FULLSCREEN;
+    int displayW = 0;
+    int displayH = 0;
+    SDL_DisplayMode dm;
+    if (video_options->fullscreen && SDL_GetCurrentDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
+        displayW = dm.w;
+        displayH = dm.h;
+    } else {
+        SDL_Rect usable;
+        if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.w > 0 && usable.h > 0) {
+            displayW = usable.w;
+            displayH = usable.h;
+        } else if (SDL_GetCurrentDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0) {
+            displayW = dm.w;
+            displayH = dm.h;
+        }
     }
 
-    gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-        video_options->width * video_options->scale,
-        video_options->height * video_options->scale,
+    int logicalW = 640;
+    int logicalH = 480;
+    int windowW = 640;
+    int windowH = 480;
+    svgaResolveResolution(
+        video_options->width,
+        video_options->height,
+        video_options->scale,
+        displayW,
+        displayH,
+        &logicalW,
+        &logicalH,
+        &windowW,
+        &windowH);
+
+    video_options->width = logicalW;
+    video_options->height = logicalH;
+
+    Uint32 windowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
+
+    if (video_options->fullscreen) {
+        windowFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    }
+
+    gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        windowW,
+        windowH,
         windowFlags);
     if (gSdlWindow == NULL) {
         return false;
     }
 
     gSdlSurface = SDL_CreateRGBSurface(0,
-        video_options->width,
-        video_options->height,
+        logicalW,
+        logicalH,
         8,
         0,
         0,
@@ -285,10 +545,10 @@ bool svga_init(VideoOptions* video_options)
 
     scr_size.ulx = 0;
     scr_size.uly = 0;
-    scr_size.lrx = video_options->width - 1;
-    scr_size.lry = video_options->height - 1;
+    scr_size.lrx = logicalW - 1;
+    scr_size.lry = logicalH - 1;
 
-    if (!createRenderer(video_options->width, video_options->height)) {
+    if (!createRenderer(logicalW, logicalH)) {
         destroyRenderer();
 
         SDL_FreeSurface(gSdlSurface);
@@ -325,6 +585,7 @@ void svga_exit()
         gSdlWindow = NULL;
     }
 
+    gCropEnabled = false;
     svgaDirtyRectReset(&gDirtyRect);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -357,30 +618,153 @@ double screenGetMouseScale()
         return 1.0;
     }
 
-    double scaleX = static_cast<double>(windowWidth) / static_cast<double>(logicalWidth);
-    double scaleY = static_cast<double>(windowHeight) / static_cast<double>(logicalHeight);
+    int outW = windowWidth;
+    int outH = windowHeight;
+    if (gSdlRenderer != NULL) {
+        SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
+    }
+    if (outW <= 0 || outH <= 0) {
+        outW = windowWidth;
+        outH = windowHeight;
+    }
+
+    SDL_Rect srcRect;
+    getActiveSourceRect(&srcRect);
+
+    SvgaPresentLayout layout;
+    svgaComputePresentLayout(srcRect.w, srcRect.h, outW, outH, gScaleFilter, gMaxTextureWidth, gMaxTextureHeight, &layout);
+
+    double dpiX = static_cast<double>(outW) / static_cast<double>(windowWidth);
+    double dpiY = static_cast<double>(outH) / static_cast<double>(windowHeight);
+    double winDestW = static_cast<double>(layout.destRect.w) / dpiX;
+    double winDestH = static_cast<double>(layout.destRect.h) / dpiY;
+
+    double scaleX = winDestW / static_cast<double>(srcRect.w);
+    double scaleY = winDestH / static_cast<double>(srcRect.h);
     double scale = scaleX < scaleY ? scaleX : scaleY;
     return scale > 0.0 ? scale : 1.0;
 }
 
+void screenWindowToLogical(int windowX, int windowY, float* logicalX, float* logicalY)
+{
+    if (logicalX == NULL || logicalY == NULL) {
+        return;
+    }
+
+    *logicalX = static_cast<float>(windowX);
+    *logicalY = static_cast<float>(windowY);
+
+    if (gSdlWindow == NULL || gSdlRenderer == NULL) {
+        return;
+    }
+
+    int winW = 0;
+    int winH = 0;
+    int outW = 0;
+    int outH = 0;
+    SDL_GetWindowSize(gSdlWindow, &winW, &winH);
+    SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
+    if (winW <= 0 || winH <= 0 || outW <= 0 || outH <= 0) {
+        return;
+    }
+
+    SDL_Rect srcRect;
+    getActiveSourceRect(&srcRect);
+
+    SvgaPresentLayout layout;
+    svgaComputePresentLayout(srcRect.w, srcRect.h, outW, outH, gScaleFilter, gMaxTextureWidth, gMaxTextureHeight, &layout);
+    if (layout.destRect.w <= 0 || layout.destRect.h <= 0) {
+        return;
+    }
+
+    double dpiX = static_cast<double>(outW) / static_cast<double>(winW);
+    double dpiY = static_cast<double>(outH) / static_cast<double>(winH);
+    double physX = static_cast<double>(windowX) * dpiX;
+    double physY = static_cast<double>(windowY) * dpiY;
+
+    double normX = (physX - static_cast<double>(layout.destRect.x)) / static_cast<double>(layout.destRect.w);
+    double normY = (physY - static_cast<double>(layout.destRect.y)) / static_cast<double>(layout.destRect.h);
+
+    *logicalX = static_cast<float>(srcRect.x + normX * static_cast<double>(srcRect.w));
+    *logicalY = static_cast<float>(srcRect.y + normY * static_cast<double>(srcRect.h));
+}
+
+void screenToggleFullscreen()
+{
+    if (gSdlWindow == NULL) {
+        return;
+    }
+
+    Uint32 flags = SDL_GetWindowFlags(gSdlWindow);
+    bool isFullscreen = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+    if (SDL_SetWindowFullscreen(gSdlWindow, isFullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) == 0) {
+        SDL_PumpEvents();
+        handleWindowSizeChanged();
+        renderPresent();
+    }
+}
+
+static void destroyPrescaleTexture()
+{
+    if (gPrescaleTexture != NULL) {
+        SDL_DestroyTexture(gPrescaleTexture);
+        gPrescaleTexture = NULL;
+    }
+    gPrescaleTexWidth = 0;
+    gPrescaleTexHeight = 0;
+}
+
+static void ensurePrescaleTexture(int width, int height)
+{
+    if (gSdlRenderer == NULL || !gRendererSupportsTarget || width <= 0 || height <= 0) {
+        destroyPrescaleTexture();
+        return;
+    }
+
+    if (gPrescaleTexture != NULL && gPrescaleTexWidth == width && gPrescaleTexHeight == height) {
+        return;
+    }
+
+    destroyPrescaleTexture();
+
+    gPrescaleTexture = SDL_CreateTexture(gSdlRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height);
+    if (gPrescaleTexture != NULL) {
+        gPrescaleTexWidth = width;
+        gPrescaleTexHeight = height;
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        SDL_SetTextureScaleMode(gPrescaleTexture, SDL_ScaleModeLinear);
+#endif
+    }
+}
+
 static bool createRenderer(int width, int height)
 {
-    Uint32 rendererFlags = SDL_RENDERER_ACCELERATED;
+    Uint32 rendererFlags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE;
     if (gVsyncEnabled) {
         rendererFlags |= SDL_RENDERER_PRESENTVSYNC;
     }
 
     gSdlRenderer = SDL_CreateRenderer(gSdlWindow, -1, rendererFlags);
     if (gSdlRenderer == NULL) {
-        // Fallback if accelerated/VSync renderer is unavailable (e.g. headless/software).
+        rendererFlags = SDL_RENDERER_ACCELERATED | (gVsyncEnabled ? SDL_RENDERER_PRESENTVSYNC : 0);
+        gSdlRenderer = SDL_CreateRenderer(gSdlWindow, -1, rendererFlags);
+    }
+    if (gSdlRenderer == NULL) {
         gSdlRenderer = SDL_CreateRenderer(gSdlWindow, -1, 0);
     }
     if (gSdlRenderer == NULL) {
         return false;
     }
 
-    if (SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
-        return false;
+    SDL_RendererInfo info;
+    if (SDL_GetRendererInfo(gSdlRenderer, &info) == 0) {
+        gRendererSupportsTarget = (info.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
+        gMaxTextureWidth = info.max_texture_width > 0 ? info.max_texture_width : 4096;
+        gMaxTextureHeight = info.max_texture_height > 0 ? info.max_texture_height : 4096;
+    } else {
+        gRendererSupportsTarget = false;
+        gMaxTextureWidth = 4096;
+        gMaxTextureHeight = 4096;
     }
 
     // Use 32-bit ARGB8888 streaming texture to decouple classic 8-bit surface upload
@@ -389,6 +773,11 @@ static bool createRenderer(int width, int height)
     if (gSdlTexture == NULL) {
         return false;
     }
+
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    SDL_ScaleMode mode = (gScaleFilter == VIDEO_SCALE_FILTER_LINEAR) ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
+    SDL_SetTextureScaleMode(gSdlTexture, mode);
+#endif
 
     Uint32 format = SDL_PIXELFORMAT_ARGB8888;
     if (SDL_QueryTexture(gSdlTexture, &format, NULL, NULL, NULL) != 0) {
@@ -410,6 +799,8 @@ static bool createRenderer(int width, int height)
 
 static void destroyRenderer()
 {
+    destroyPrescaleTexture();
+
     if (gTexturePixelFormat != NULL) {
         SDL_FreeFormat(gTexturePixelFormat);
         gTexturePixelFormat = NULL;
@@ -477,12 +868,39 @@ void renderPresent()
         if (gSdlRenderer == NULL || gSdlTexture == NULL) {
             return;
         }
+        SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
     }
 
     uploadDirtyRect();
 
+    SDL_Rect srcRect;
+    getActiveSourceRect(&srcRect);
+
+    SvgaPresentLayout layout;
+    svgaComputePresentLayout(srcRect.w, srcRect.h, outW, outH, gScaleFilter, gMaxTextureWidth, gMaxTextureHeight, &layout);
+
+    SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 255);
+
+    if (layout.usePrescale && gRendererSupportsTarget) {
+        int targetW = srcRect.w * layout.prescaleFactor;
+        int targetH = srcRect.h * layout.prescaleFactor;
+        ensurePrescaleTexture(targetW, targetH);
+        if (gPrescaleTexture != NULL) {
+            // Pass 1: crisp nearest integer prescale into offscreen GPU target.
+            SDL_SetRenderTarget(gSdlRenderer, gPrescaleTexture);
+            SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, NULL);
+            SDL_SetRenderTarget(gSdlRenderer, NULL);
+
+            // Pass 2: smooth aspect-preserving linear fit to physical output.
+            SDL_RenderClear(gSdlRenderer);
+            SDL_RenderCopy(gSdlRenderer, gPrescaleTexture, NULL, &layout.destRect);
+            SDL_RenderPresent(gSdlRenderer);
+            return;
+        }
+    }
+
     SDL_RenderClear(gSdlRenderer);
-    SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);
+    SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, &layout.destRect);
     SDL_RenderPresent(gSdlRenderer);
 }
 

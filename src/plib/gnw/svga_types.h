@@ -14,13 +14,21 @@ typedef int(SetModeFunc)();
 typedef void(ScreenTransBlitFunc)(unsigned char* srcBuf, unsigned int srcW, unsigned int srcH, unsigned int subX, unsigned int subY, unsigned int subW, unsigned int subH, unsigned int dstX, unsigned int dstY, unsigned char trans);
 typedef void(ScreenBlitFunc)(unsigned char* srcBuf, unsigned int srcW, unsigned int srcH, unsigned int subX, unsigned int subY, unsigned int subW, unsigned int subH, unsigned int dstX, unsigned int dstY);
 
+typedef enum VideoScaleFilter {
+    VIDEO_SCALE_FILTER_SHARP = 0,
+    VIDEO_SCALE_FILTER_NEAREST = 1,
+    VIDEO_SCALE_FILTER_LINEAR = 2,
+    VIDEO_SCALE_FILTER_INTEGER = 3,
+} VideoScaleFilter;
+
 typedef struct VideoOptions {
-    int width = 640;
-    int height = 480;
+    int width = 0;
+    int height = 0;
     bool fullscreen = true;
-    int scale = 1;
+    int scale = 0;
     bool vsync = true;
     int fpsLimit = 60;
+    VideoScaleFilter scaleFilter = VIDEO_SCALE_FILTER_SHARP;
     char renderer[32] = "";
 } VideoOptions;
 

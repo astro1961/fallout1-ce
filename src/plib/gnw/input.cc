@@ -598,9 +598,9 @@ int default_screendump(int width, int height, unsigned char* data, unsigned char
 
     for (int index = 0; index < 256; index++) {
         unsigned char rgbReserved = 0;
-        unsigned char rgbRed = palette[index * 3] << 2;
-        unsigned char rgbGreen = palette[index * 3 + 1] << 2;
-        unsigned char rgbBlue = palette[index * 3 + 2] << 2;
+        unsigned char rgbRed = svgaExpandVgaChannel(palette[index * 3]);
+        unsigned char rgbGreen = svgaExpandVgaChannel(palette[index * 3 + 1]);
+        unsigned char rgbBlue = svgaExpandVgaChannel(palette[index * 3 + 2]);
 
         fwrite(&rgbBlue, sizeof(rgbBlue), 1, stream);
         fwrite(&rgbGreen, sizeof(rgbGreen), 1, stream);
@@ -1130,9 +1130,7 @@ static void syncAndCaptureMouse(int windowX, int windowY, bool requireSafeMargin
 
     float logicalX = static_cast<float>(windowX);
     float logicalY = static_cast<float>(windowY);
-    if (gSdlRenderer != NULL) {
-        SDL_RenderWindowToLogical(gSdlRenderer, windowX, windowY, &logicalX, &logicalY);
-    }
+    screenWindowToLogical(windowX, windowY, &logicalX, &logicalY);
 
     int targetX = static_cast<int>(logicalX);
     int targetY = static_cast<int>(logicalY);
@@ -1191,6 +1189,19 @@ void GNW95_process_message()
             touch_handle_end(&(e.tfinger));
             break;
         case SDL_KEYDOWN:
+            if ((e.key.keysym.scancode == SDL_SCANCODE_RETURN || e.key.keysym.scancode == SDL_SCANCODE_KP_ENTER)
+                && (e.key.keysym.mod & KMOD_ALT) != 0
+                && e.key.repeat == 0) {
+                screenToggleFullscreen();
+                win_refresh_all(&scr_size);
+                break;
+            }
+            if (!kb_is_disabled()) {
+                keyboardData.key = e.key.keysym.scancode;
+                keyboardData.down = (e.key.state & SDL_PRESSED) != 0;
+                GNW95_process_key(&keyboardData);
+            }
+            break;
         case SDL_KEYUP:
             if (!kb_is_disabled()) {
                 keyboardData.key = e.key.keysym.scancode;

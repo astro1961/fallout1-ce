@@ -19,6 +19,12 @@ typedef struct SvgaDirtyRect {
     bool dirty = false;
 } SvgaDirtyRect;
 
+typedef struct SvgaPresentLayout {
+    SDL_Rect destRect;
+    int prescaleFactor;
+    bool usePrescale;
+} SvgaPresentLayout;
+
 extern Rect scr_size;
 extern ScreenBlitFunc* scr_blit;
 
@@ -32,6 +38,10 @@ void svgaDirtyRectReset(SvgaDirtyRect* state);
 void svgaDirtyRectAdd(SvgaDirtyRect* state, int x, int y, int w, int h, int maxW, int maxH);
 void svgaDirtyRectMarkFull(SvgaDirtyRect* state, int maxW, int maxH);
 void svgaBlitIndexedTo32(const unsigned char* src, int srcPitch, int srcX, int srcY, int width, int height, const uint32_t* paletteLut, unsigned char* dst, int dstPitch);
+Uint8 svgaExpandVgaChannel(unsigned char value6Bit);
+int svgaComputeAutoScale(int targetW, int targetH);
+void svgaResolveResolution(int reqW, int reqH, int reqScale, int displayW, int displayH, int* outLogicalW, int* outLogicalH, int* outWindowW, int* outWindowH);
+void svgaComputePresentLayout(int srcW, int srcH, int outW, int outH, VideoScaleFilter filter, int maxTexW, int maxTexH, SvgaPresentLayout* layout);
 
 void GNW95_SetPaletteEntries(unsigned char* a1, int a2, int a3);
 void GNW95_SetPalette(unsigned char* palette);
@@ -42,6 +52,10 @@ void svga_exit();
 int screenGetWidth();
 int screenGetHeight();
 double screenGetMouseScale();
+void screenWindowToLogical(int windowX, int windowY, float* logicalX, float* logicalY);
+void screenToggleFullscreen();
+void screenSetPresentationCrop(int x, int y, int width, int height);
+void screenClearPresentationCrop();
 void screenMarkDirtyRect(int x, int y, int width, int height);
 void screenMarkFullDirty();
 void handleWindowSizeChanged();

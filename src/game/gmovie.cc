@@ -137,6 +137,11 @@ int gmovie_play(int game_movie, int game_movie_flags)
 
     win_draw(win);
 
+    bool useMovieViewport = (screenGetWidth() > GAME_MOVIE_WINDOW_WIDTH || screenGetHeight() > GAME_MOVIE_WINDOW_HEIGHT);
+    if (useMovieViewport) {
+        screenSetPresentationCrop(gameMovieWindowX, gameMovieWindowY, GAME_MOVIE_WINDOW_WIDTH, GAME_MOVIE_WINDOW_HEIGHT);
+    }
+
     bool subtitlesEnabled = false;
     if (game_movie == MOVIE_BOIL3 || game_movie == MOVIE_BOIL1 || game_movie == MOVIE_BOIL2) {
         subtitlesEnabled = true;
@@ -230,6 +235,10 @@ int gmovie_play(int game_movie, int game_movie_flags)
         float g = (float)((Color2RGB(oldTextColor) & 0x3E0) >> 5) / 31.0f;
         float b = (float)(Color2RGB(oldTextColor) & 0x1F) / 31.0f;
         windowSetTextColor(r, g, b);
+    }
+
+    if (useMovieViewport) {
+        screenClearPresentationCrop();
     }
 
     win_delete(win);
