@@ -17,7 +17,9 @@
 #include "plib/color/color.h"
 #include "plib/gnw/debug.h"
 #include "plib/gnw/grbuf.h"
+#include "plib/gnw/hd_textures.h"
 #include "plib/gnw/input.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -614,6 +616,11 @@ static void refresh_game(Rect* rect, int elevation)
         rectGetHeight(&rectToUpdate),
         buf_full,
         0);
+    trueColorMapClearRect(
+        rectToUpdate.ulx,
+        rectToUpdate.uly,
+        rectGetWidth(&rectToUpdate),
+        rectGetHeight(&rectToUpdate));
 
     square_render_floor(&rectToUpdate, elevation);
     obj_render_pre_roof(&rectToUpdate, elevation);
@@ -1313,6 +1320,10 @@ static void roof_draw(int fid, int x, int y, Rect* rect, int light)
         unsigned char* tileFrmBuffer = art_frame_data(tileFrm, 0, 0);
         tileFrmBuffer += tileWidth * (tileRect.uly - y) + (tileRect.ulx - x);
 
+        const PngImage* hdRoof = (hdTexturesHasAnyOverrides() && trueColorMapIsTarget(buf))
+            ? hdTexturesGetArtRgba(art_get_name(fid), 0, 0, tileWidth, tileHeight)
+            : NULL;
+
         CacheEntry* eggFrmHandle;
         Art* eggFrm = art_ptr_lock(obj_egg->fid, &eggFrmHandle);
         if (eggFrm != NULL) {
@@ -1377,6 +1388,17 @@ static void roof_draw(int fid, int x, int y, Rect* rect, int light)
                             cr->uly,
                             buf_full,
                             light);
+                        if (hdRoof != NULL) {
+                            hdTexturesBlitMapRgba(
+                                hdRoof,
+                                cr->ulx - x,
+                                cr->uly - y,
+                                cr->lrx - cr->ulx + 1,
+                                cr->lry - cr->uly + 1,
+                                cr->ulx,
+                                cr->uly,
+                                light);
+                        }
                     }
                 }
 
@@ -1390,8 +1412,32 @@ static void roof_draw(int fid, int x, int y, Rect* rect, int light)
                     eggBuf + eggWidth * (intersectedRect.uly - eggRect.uly) + (intersectedRect.ulx - eggRect.ulx),
                     eggWidth,
                     light);
+                if (hdRoof != NULL) {
+                    hdTexturesBlitMapRgbaMasked(
+                        hdRoof,
+                        intersectedRect.ulx - x,
+                        intersectedRect.uly - y,
+                        intersectedRect.lrx - intersectedRect.ulx + 1,
+                        intersectedRect.lry - intersectedRect.uly + 1,
+                        intersectedRect.ulx,
+                        intersectedRect.uly,
+                        eggBuf + eggWidth * (intersectedRect.uly - eggRect.uly) + (intersectedRect.ulx - eggRect.ulx),
+                        eggWidth,
+                        light);
+                }
             } else {
                 dark_trans_buf_to_buf(tileFrmBuffer, tileRect.lrx - tileRect.ulx + 1, tileRect.lry - tileRect.uly + 1, tileWidth, buf, tileRect.ulx, tileRect.uly, buf_full, light);
+                if (hdRoof != NULL) {
+                    hdTexturesBlitMapRgba(
+                        hdRoof,
+                        tileRect.ulx - x,
+                        tileRect.uly - y,
+                        tileRect.lrx - tileRect.ulx + 1,
+                        tileRect.lry - tileRect.uly + 1,
+                        tileRect.ulx,
+                        tileRect.uly,
+                        light);
+                }
             }
 
             art_ptr_unlock(eggFrmHandle);
@@ -1730,6 +1776,12 @@ void floor_draw(int fid, int x, int y, Rect* rect)
         if (v23 == 9) {
             unsigned char* frame_data = art_frame_data(art, 0, 0);
             dark_trans_buf_to_buf(frame_data + frameWidth * v78 + v79, v77, v76, frameWidth, buf, x, y, buf_full, verticies[0].intensity);
+            if (hdTexturesHasAnyOverrides() && trueColorMapIsTarget(buf)) {
+                const PngImage* hdFloor = hdTexturesGetArtRgba(art_get_name(fid), 0, 0, frameWidth, frameHeight);
+                if (hdFloor != NULL) {
+                    hdTexturesBlitMapRgba(hdFloor, v79, v78, v77, v76, x, y, verticies[0].intensity);
+                }
+            }
             goto out;
         }
 
@@ -1848,18 +1900,40 @@ void floor_draw(int fid, int x, int y, Rect* rect)
         int v85 = buf_full - v77;
         int v87 = 80 - v77;
 
+        const bool useTc = trueColorMapIsTarget(buf);
+        const PngImage* hdFloor = (useTc && hdTexturesHasAnyOverrides())
+            ? hdTexturesGetArtRgba(art_get_name(fid), 0, 0, frameWidth, frameHeight)
+            : NULL;
+        int origV76 = v76;
+        int* origLightPtr = v68;
+        uint32_t* tcDst = (useTc && hdFloor == NULL) ? (trueColorMapGetPixels() + trueColorMapGetPitch() * y + x) : NULL;
+        int tcStep = (useTc && hdFloor == NULL) ? (trueColorMapGetPitch() - v77) : 0;
+
         while (--v76 != -1) {
             for (int kk = 0; kk < v77; kk++) {
                 if (*v67 != 0) {
                     *v66 = intensityColorTable[*v67][*v68 >> 9];
+                    if (tcDst != NULL) {
+                        *tcDst = trueColorApplyLightIndexed(*v67, *v68);
+                    }
                 }
                 v67++;
                 v68++;
                 v66++;
+                if (tcDst != NULL) {
+                    tcDst++;
+                }
             }
             v66 += v85;
             v68 += v87;
             v67 += v86;
+            if (tcDst != NULL) {
+                tcDst += tcStep;
+            }
+        }
+
+        if (hdFloor != NULL) {
+            hdTexturesBlitMapRgbaIntensityMap(hdFloor, v79, v78, v77, origV76, x, y, origLightPtr, 80);
         }
     }
 
@@ -2144,6 +2218,9 @@ bool tile_point_inside_bound(int x, int y)
 void bounds_render(Rect* rect, int elevation)
 {
     constexpr int kShadowSize = 16;
+    const bool useTc = trueColorMapIsTarget(buf);
+    uint32_t* tcPixels = useTc ? trueColorMapGetPixels() : NULL;
+    int tcPitch = useTc ? trueColorMapGetPitch() : 0;
 
     Rect edge;
 
@@ -2155,10 +2232,18 @@ void bounds_render(Rect* rect, int elevation)
     if (rect_inside_bound(&edge, rect, &edge) == 0) {
         for (int y = edge.uly; y <= edge.lry; y++) {
             unsigned char* dest = buf + buf_full * y + edge.ulx;
+            uint32_t* tcDest = useTc ? (tcPixels + tcPitch * y + edge.ulx) : NULL;
             int step = edge.ulx - tile_bounds_rect.ulx;
             for (int x = edge.ulx; x <= edge.lrx; x++) {
                 unsigned char color = *dest;
                 *dest++ = intensityColorTable[color][step * 128 / kShadowSize];
+                if (useTc) {
+                    uint32_t tc = *tcDest;
+                    if ((tc & 0xFF000000u) != 0u) {
+                        *tcDest = trueColorScaleRgb(tc, (step * 0x10000) / kShadowSize);
+                    }
+                    tcDest++;
+                }
                 step++;
             }
         }
@@ -2173,9 +2258,18 @@ void bounds_render(Rect* rect, int elevation)
         int step = edge.uly - tile_bounds_rect.uly;
         for (int y = edge.uly; y <= edge.lry; y++) {
             unsigned char* dest = buf + buf_full * y + edge.ulx;
+            uint32_t* tcDest = useTc ? (tcPixels + tcPitch * y + edge.ulx) : NULL;
+            int shadowLight = (step * 0x10000) / kShadowSize;
             for (int x = edge.ulx; x <= edge.lrx; x++) {
                 unsigned char color = *dest;
                 *dest++ = intensityColorTable[color][step * 128 / kShadowSize];
+                if (useTc) {
+                    uint32_t tc = *tcDest;
+                    if ((tc & 0xFF000000u) != 0u) {
+                        *tcDest = trueColorScaleRgb(tc, shadowLight);
+                    }
+                    tcDest++;
+                }
             }
             step++;
         }
@@ -2189,10 +2283,18 @@ void bounds_render(Rect* rect, int elevation)
     if (rect_inside_bound(&edge, rect, &edge) == 0) {
         for (int y = edge.uly; y <= edge.lry; y++) {
             unsigned char* dest = buf + buf_full * y + edge.lrx;
+            uint32_t* tcDest = useTc ? (tcPixels + tcPitch * y + edge.lrx) : NULL;
             int step = tile_bounds_rect.lrx - edge.lrx;
             for (int x = edge.lrx; x >= edge.ulx; x--) {
                 unsigned char color = *dest;
                 *dest-- = intensityColorTable[color][step * 128 / kShadowSize];
+                if (useTc) {
+                    uint32_t tc = *tcDest;
+                    if ((tc & 0xFF000000u) != 0u) {
+                        *tcDest = trueColorScaleRgb(tc, (step * 0x10000) / kShadowSize);
+                    }
+                    tcDest--;
+                }
                 step++;
             }
         }
@@ -2207,9 +2309,18 @@ void bounds_render(Rect* rect, int elevation)
         int step = tile_bounds_rect.lry - edge.lry;
         for (int y = edge.lry; y >= edge.uly; y--) {
             unsigned char* dest = buf + buf_full * y + edge.ulx;
+            uint32_t* tcDest = useTc ? (tcPixels + tcPitch * y + edge.ulx) : NULL;
+            int shadowLight = (step * 0x10000) / kShadowSize;
             for (int x = edge.ulx; x <= edge.lrx; x++) {
                 unsigned char color = *dest;
                 *dest++ = intensityColorTable[color][step * 128 / kShadowSize];
+                if (useTc) {
+                    uint32_t tc = *tcDest;
+                    if ((tc & 0xFF000000u) != 0u) {
+                        *tcDest = trueColorScaleRgb(tc, shadowLight);
+                    }
+                    tcDest++;
+                }
             }
             step++;
         }

@@ -54,10 +54,12 @@
 #include "plib/gnw/debug.h"
 #include "plib/gnw/gnw.h"
 #include "plib/gnw/grbuf.h"
+#include "plib/gnw/hd_textures.h"
 #include "plib/gnw/input.h"
 #include "plib/gnw/memory.h"
 #include "plib/gnw/svga.h"
 #include "plib/gnw/text.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -150,6 +152,7 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
     video_options.height = 0;
     video_options.fullscreen = true;
     video_options.scale = 0;
+    char hdPathOverride[COMPAT_MAX_PATH] = "";
 
     Config resolutionConfig;
     if (config_init(&resolutionConfig)) {
@@ -214,11 +217,47 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
             if (config_get_string(&resolutionConfig, "MAIN", "RENDERER", &rendererName) && rendererName != NULL) {
                 snprintf(video_options.renderer, sizeof(video_options.renderer), "%s", rendererName);
             }
+
+            bool trueColorLighting;
+            if (configGetBool(&resolutionConfig, "MAIN", "TRUECOLOR_LIGHTING", &trueColorLighting)) {
+                video_options.trueColorLighting = trueColorLighting;
+            }
+
+            bool hdTextures;
+            if (configGetBool(&resolutionConfig, "MAIN", "HD_TEXTURES", &hdTextures)) {
+                video_options.hdTextures = hdTextures;
+            }
+
+            char* hdPathStr = NULL;
+            if (config_get_string(&resolutionConfig, "MAIN", "HD_PATH", &hdPathStr) && hdPathStr != NULL && hdPathStr[0] != '\0') {
+                snprintf(hdPathOverride, sizeof(hdPathOverride), "%s", hdPathStr);
+            }
         }
         config_exit(&resolutionConfig);
     }
 
     initWindow(&video_options, flags);
+
+    // Initialize 32-bit HD texture override index (<HD_PATH> or <master_patches>/hd or data/hd).
+    if (video_options.hdTextures) {
+        char hdRoot[COMPAT_MAX_PATH];
+        if (hdPathOverride[0] != '\0') {
+            snprintf(hdRoot, sizeof(hdRoot), "%s", hdPathOverride);
+        } else {
+            char* masterPatchesPath = NULL;
+            if (config_get_string(&game_config, GAME_CONFIG_SYSTEM_KEY, GAME_CONFIG_MASTER_PATCHES_KEY, &masterPatchesPath)
+                && masterPatchesPath != NULL && masterPatchesPath[0] != '\0') {
+                snprintf(hdRoot, sizeof(hdRoot), "%s/hd", masterPatchesPath);
+            } else {
+                snprintf(hdRoot, sizeof(hdRoot), "data/hd");
+            }
+        }
+        compat_windows_path_to_native(hdRoot);
+        if (hdTexturesInit(hdRoot)) {
+            debug_printf("HD textures initialized: %zu override(s) in %s\n", hdTexturesGetIndexedCount(), hdRoot);
+        }
+    }
+
     palette_init();
 
     if (!game_in_mapper) {
@@ -464,6 +503,7 @@ void game_exit()
     exit_message();
     automap_exit();
     palette_exit();
+    hdTexturesExit();
     FMExit();
     windowClose();
     db_exit();
@@ -1175,7 +1215,6 @@ static void game_help()
             if (backgroundData != NULL) {
                 palette_set_to(black_palette);
                 buf_to_buf(backgroundData, HELP_SCREEN_WIDTH, HELP_SCREEN_HEIGHT, HELP_SCREEN_WIDTH, windowBuffer, HELP_SCREEN_WIDTH);
-                art_ptr_unlock(backgroundHandle);
                 loadColorTable("art\\intrface\\helpscrn.pal");
                 palette_set_to(cmap);
 
@@ -1186,6 +1225,16 @@ static void game_help()
                     screenGetHeight(),
                     screenGetWidth(),
                     intensityColorTable[colorTable[0]][0]);
+
+                ScopedHdBackdrop helpBackdrop(
+                    "art/intrface/helpscrn.png",
+                    helpWindowX,
+                    helpWindowY,
+                    HELP_SCREEN_WIDTH,
+                    HELP_SCREEN_HEIGHT,
+                    backgroundData,
+                    false);
+                art_ptr_unlock(backgroundHandle);
 
                 win_show(overlay);
                 win_show(win);
@@ -1383,6 +1432,10 @@ static void game_splash_screen()
 
     int splashWindowX = (screenGetWidth() - SPLASH_WIDTH) / 2;
     int splashWindowY = (screenGetHeight() - SPLASH_HEIGHT) / 2;
+    char hdSplashPath[64];
+    snprintf(hdSplashPath, sizeof(hdSplashPath), "art/splash/splash%d.png", splash);
+    ScopedPresentationCrop splashCrop(splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT);
+    ScopedHdBackdrop splashBackdrop(hdSplashPath, splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT, NULL, true);
     scr_blit(data, SPLASH_WIDTH, SPLASH_HEIGHT, 0, 0, SPLASH_WIDTH, SPLASH_HEIGHT, splashWindowX, splashWindowY);
     palette_fade_to(palette);
 

@@ -4,6 +4,8 @@
 #include <limits.h>
 #include <string.h>
 
+#include <vector>
+
 #include "game/art.h"
 #include "game/game.h"
 #include "game/gsound.h"
@@ -14,6 +16,7 @@
 #include "plib/gnw/button.h"
 #include "plib/gnw/gnw.h"
 #include "plib/gnw/grbuf.h"
+#include "plib/gnw/hd_textures.h"
 #include "plib/gnw/input.h"
 #include "plib/gnw/svga.h"
 #include "plib/gnw/text.h"
@@ -92,6 +95,9 @@ static CacheEntry* button_down_key;
 // 0x612DE0
 static CacheEntry* background_key;
 
+static std::vector<unsigned char> gMainMenuVanillaBackdrop;
+static bool gMainMenuHdBackdropActive = false;
+
 // 0x472F80
 int main_menu_create()
 {
@@ -133,6 +139,13 @@ int main_menu_create()
         MAIN_MENU_WINDOW_WIDTH,
         main_window_buf,
         MAIN_MENU_WINDOW_WIDTH);
+    if (hdTexturesHasAnyOverrides()) {
+        gMainMenuVanillaBackdrop.assign(
+            background_data,
+            background_data + MAIN_MENU_WINDOW_WIDTH * MAIN_MENU_WINDOW_HEIGHT);
+    } else {
+        gMainMenuVanillaBackdrop.clear();
+    }
     art_ptr_unlock(background_key);
 
     int oldFont = text_curr();
@@ -240,6 +253,12 @@ void main_menu_destroy()
         button_up_data = NULL;
     }
 
+    if (gMainMenuHdBackdropActive) {
+        hdTexturesPopBackdrop();
+        gMainMenuHdBackdropActive = false;
+    }
+    gMainMenuVanillaBackdrop.clear();
+
     if (main_window != -1) {
         win_delete(main_window);
     }
@@ -267,6 +286,11 @@ void main_menu_hide(bool animate)
 
     win_hide(main_window);
 
+    if (gMainMenuHdBackdropActive) {
+        hdTexturesPopBackdrop();
+        gMainMenuHdBackdropActive = false;
+    }
+
     main_menu_is_hidden = true;
 }
 
@@ -279,6 +303,19 @@ void main_menu_show(bool animate)
 
     if (!main_menu_is_hidden) {
         return;
+    }
+
+    if (!gMainMenuHdBackdropActive && !gMainMenuVanillaBackdrop.empty()) {
+        int mainMenuWindowX = (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2;
+        int mainMenuWindowY = (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2;
+        gMainMenuHdBackdropActive = hdTexturesPushBackdrop(
+            "art/intrface/mainmenu.png",
+            mainMenuWindowX,
+            mainMenuWindowY,
+            MAIN_MENU_WINDOW_WIDTH,
+            MAIN_MENU_WINDOW_HEIGHT,
+            gMainMenuVanillaBackdrop.data(),
+            false);
     }
 
     win_show(main_window);

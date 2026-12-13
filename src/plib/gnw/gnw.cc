@@ -13,6 +13,7 @@
 #include "plib/gnw/memory.h"
 #include "plib/gnw/svga.h"
 #include "plib/gnw/text.h"
+#include "plib/gnw/truecolor.h"
 #include "plib/gnw/vcr.h"
 #include "plib/gnw/winmain.h"
 
@@ -866,6 +867,23 @@ void GNW_win_refresh(Window* w, Rect* rect, unsigned char* a3)
                     GNW_button_refresh(w, &(v20->rect));
 
                     if (a3) {
+                        if (trueColorIsEnabled()) {
+                            if (trueColorMapIsTarget(w->buffer)) {
+                                trueColorScreenBlitFromMap(
+                                    v20->rect.ulx - w->rect.ulx,
+                                    v20->rect.uly - w->rect.uly,
+                                    v20->rect.lrx - v20->rect.ulx + 1,
+                                    v20->rect.lry - v20->rect.uly + 1,
+                                    v20->rect.ulx,
+                                    v20->rect.uly);
+                            } else {
+                                trueColorScreenClearRect(
+                                    v20->rect.ulx,
+                                    v20->rect.uly,
+                                    v20->rect.lrx - v20->rect.ulx + 1,
+                                    v20->rect.lry - v20->rect.uly + 1);
+                            }
+                        }
                         if (buffering && (w->flags & WINDOW_TRANSPARENT)) {
                             w->blitProc(w->buffer + v20->rect.ulx - w->rect.ulx + (v20->rect.uly - w->rect.uly) * w->width,
                                 v20->rect.lrx - v20->rect.ulx + 1,
@@ -926,6 +944,7 @@ void GNW_win_refresh(Window* w, Rect* rect, unsigned char* a3)
                     if (buf != NULL) {
                         buf_fill(buf, width, height, width, bk_color);
                         if (dest_pitch != 0) {
+                            trueColorScreenClearRect(v16->rect.ulx, v16->rect.uly, width, height);
                             buf_to_buf(
                                 buf,
                                 width,

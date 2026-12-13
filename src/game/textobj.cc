@@ -11,6 +11,7 @@
 #include "plib/gnw/input.h"
 #include "plib/gnw/memory.h"
 #include "plib/gnw/text.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -341,12 +342,22 @@ void text_object_render(Rect* rect)
         textObjectRect.lrx = textObject->width + textObject->x - 1;
         textObjectRect.lry = textObject->height + textObject->y - 1;
         if (rect_inside_bound(&textObjectRect, rect, &textObjectRect) == 0) {
-            trans_buf_to_buf(textObject->data + textObject->width * (textObjectRect.uly - textObject->y) + (textObjectRect.ulx - textObject->x),
-                textObjectRect.lrx - textObjectRect.ulx + 1,
-                textObjectRect.lry - textObjectRect.uly + 1,
+            unsigned char* textSrc = textObject->data + textObject->width * (textObjectRect.uly - textObject->y) + (textObjectRect.ulx - textObject->x);
+            int textW = textObjectRect.lrx - textObjectRect.ulx + 1;
+            int textH = textObjectRect.lry - textObjectRect.uly + 1;
+            trans_buf_to_buf(textSrc,
+                textW,
+                textH,
                 textObject->width,
                 display_buffer + display_width * textObjectRect.uly + textObjectRect.ulx,
                 display_width);
+            trueColorMapClearTransMask(
+                textSrc,
+                textW,
+                textH,
+                textObject->width,
+                textObjectRect.ulx,
+                textObjectRect.uly);
         }
     }
 }

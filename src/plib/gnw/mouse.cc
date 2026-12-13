@@ -7,6 +7,7 @@
 #include "plib/gnw/memory.h"
 #include "plib/gnw/svga.h"
 #include "plib/gnw/touch.h"
+#include "plib/gnw/truecolor.h"
 #include "plib/gnw/vcr.h"
 
 namespace fallout {
@@ -389,6 +390,9 @@ void mouse_show()
             mouse_blit_trans(mouse_shape, mouse_full, mouse_length, v7, v9, v8, v10, v7 + mouse_x, v9 + mouse_y, mouse_trans);
         } else {
             mouse_blit(mouse_buf, mouse_width, mouse_length, v7, v9, v8, v10, v7 + mouse_x, v9 + mouse_y);
+            if (mouse_blit == GNW95_ShowMouseRect && mouse_shape != NULL) {
+                trueColorScreenApplyMouseMask(mouse_shape, mouse_full, v7, v9, v8, v10, v7 + mouse_x, v9 + mouse_y, mouse_trans);
+            }
         }
 
         v2 = mouse_buf;

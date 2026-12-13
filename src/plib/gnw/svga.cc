@@ -6,7 +6,9 @@
 
 #include "plib/gnw/gnw.h"
 #include "plib/gnw/grbuf.h"
+#include "plib/gnw/hd_textures.h"
 #include "plib/gnw/mouse.h"
+#include "plib/gnw/truecolor.h"
 #include "plib/gnw/winmain.h"
 
 namespace fallout {
@@ -39,7 +41,9 @@ static int gMaxTextureWidth = 4096;
 static int gMaxTextureHeight = 4096;
 
 static SDL_Color gPaletteColors[256];
+static unsigned char gActivePaletteRgb[256 * 3];
 static uint32_t gPaletteLut[256];
+static TrueColorFadeTransform gFadeTransform;
 static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
 static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
@@ -323,6 +327,20 @@ void svgaComputePresentLayout(
     }
 }
 
+static void updateFadeTransformFromPalette()
+{
+    for (int index = 0; index < 256; ++index) {
+        gActivePaletteRgb[index * 3] = gPaletteColors[index].r;
+        gActivePaletteRgb[index * 3 + 1] = gPaletteColors[index].g;
+        gActivePaletteRgb[index * 3 + 2] = gPaletteColors[index].b;
+    }
+
+    trueColorComputeFadeTransform(
+        trueColorGetReferencePalette(),
+        gActivePaletteRgb,
+        &gFadeTransform);
+}
+
 static void rebuildPaletteLut()
 {
     if (gTexturePixelFormat == NULL) {
@@ -333,6 +351,8 @@ static void rebuildPaletteLut()
         const SDL_Color& c = gPaletteColors[index];
         gPaletteLut[index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
     }
+
+    updateFadeTransformFromPalette();
 }
 
 void screenMarkDirtyRect(int x, int y, int width, int height)
@@ -459,6 +479,7 @@ void GNW95_SetPaletteEntriesRGB888(const unsigned char* rgb888, int start, int c
         SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
     }
 
+    updateFadeTransformFromPalette();
     screenMarkFullDirty();
 }
 
@@ -497,6 +518,7 @@ void GNW95_SetPaletteEntries(unsigned char* palette, int start, int count)
         SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
     }
 
+    updateFadeTransformFromPalette();
     screenMarkFullDirty();
 }
 
@@ -522,11 +544,52 @@ void GNW95_SetPalette(unsigned char* palette)
         SDL_SetPaletteColors(gSdlSurface->format->palette, gPaletteColors, 0, 256);
     }
 
+    updateFadeTransformFromPalette();
     screenMarkFullDirty();
 }
 
 // 0x4CB850
 void GNW95_ShowRect(unsigned char* src, unsigned int srcPitch, unsigned int a3, unsigned int srcX, unsigned int srcY, unsigned int srcWidth, unsigned int srcHeight, unsigned int destX, unsigned int destY)
+{
+    if (gSdlSurface == NULL || src == NULL || srcWidth == 0 || srcHeight == 0) {
+        return;
+    }
+
+    unsigned char* srcStart = src + srcPitch * srcY + srcX;
+    buf_to_buf(
+        srcStart,
+        srcWidth,
+        srcHeight,
+        srcPitch,
+        static_cast<unsigned char*>(gSdlSurface->pixels) + gSdlSurface->pitch * destY + destX,
+        gSdlSurface->pitch);
+
+    int mapSrcX = 0;
+    int mapSrcY = 0;
+    if (trueColorMapContainsPtr(srcStart, &mapSrcX, &mapSrcY)) {
+        trueColorScreenBlitFromMap(
+            mapSrcX,
+            mapSrcY,
+            static_cast<int>(srcWidth),
+            static_cast<int>(srcHeight),
+            static_cast<int>(destX),
+            static_cast<int>(destY));
+    } else {
+        trueColorScreenClearRect(
+            static_cast<int>(destX),
+            static_cast<int>(destY),
+            static_cast<int>(srcWidth),
+            static_cast<int>(srcHeight));
+    }
+
+    screenMarkDirtyRect(
+        static_cast<int>(destX),
+        static_cast<int>(destY),
+        static_cast<int>(srcWidth),
+        static_cast<int>(srcHeight));
+}
+
+void GNW95_ShowMouseRect(unsigned char* src, unsigned int srcPitch, unsigned int a3, unsigned int srcX, unsigned int srcY, unsigned int srcWidth, unsigned int srcHeight, unsigned int destX, unsigned int destY)
 {
     if (gSdlSurface == NULL || src == NULL || srcWidth == 0 || srcHeight == 0) {
         return;
@@ -551,6 +614,8 @@ bool svga_init(VideoOptions* video_options)
 {
     gVsyncEnabled = video_options->vsync;
     gScaleFilter = video_options->scaleFilter;
+    trueColorSetEnabled(video_options->trueColorLighting);
+    hdTexturesSetEnabled(video_options->hdTextures);
     gCropStackDepth = 0;
     sharedFpsLimiter.setFps(video_options->fpsLimit > 0 ? static_cast<unsigned int>(video_options->fpsLimit) : 0);
 
@@ -642,8 +707,11 @@ bool svga_init(VideoOptions* video_options)
     scr_size.lrx = logicalW - 1;
     scr_size.lry = logicalH - 1;
 
+    trueColorScreenInit(logicalW, logicalH);
+
     if (!createRenderer(logicalW, logicalH)) {
         destroyRenderer();
+        trueColorScreenExit();
 
         SDL_FreeSurface(gSdlSurface);
         gSdlSurface = NULL;
@@ -656,7 +724,7 @@ bool svga_init(VideoOptions* video_options)
 
     mouse_blit_trans = NULL;
     scr_blit = GNW95_ShowRect;
-    mouse_blit = GNW95_ShowRect;
+    mouse_blit = GNW95_ShowMouseRect;
 
     // Pump initial compositor events (e.g. Wayland configure / HiDPI scale) and present an initial frame.
     SDL_PumpEvents();
@@ -668,6 +736,7 @@ bool svga_init(VideoOptions* video_options)
 void svga_exit()
 {
     destroyRenderer();
+    trueColorScreenExit();
 
     if (gSdlSurface != NULL) {
         SDL_FreeSurface(gSdlSurface);
@@ -893,6 +962,7 @@ static bool createRenderer(int width, int height)
 
 static void destroyRenderer()
 {
+    hdTexturesDestroyGpuCache();
     destroyPrescaleTexture();
 
     if (gTexturePixelFormat != NULL) {
@@ -932,16 +1002,67 @@ static void uploadDirtyRect()
     void* dstPixels = NULL;
     int dstPitch = 0;
     if (SDL_LockTexture(gSdlTexture, &rect, &dstPixels, &dstPitch) == 0) {
-        svgaBlitIndexedTo32(
-            static_cast<const unsigned char*>(gSdlSurface->pixels),
-            gSdlSurface->pitch,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h,
-            gPaletteLut,
-            static_cast<unsigned char*>(dstPixels),
-            dstPitch);
+        const uint32_t* tcPixels = trueColorIsEnabled() ? trueColorScreenGetPixels() : NULL;
+        if (tcPixels != NULL && gTexturePixelFormat != NULL) {
+            bool directARGB8888 =
+                (gTexturePixelFormat->Rshift == 16
+                    && gTexturePixelFormat->Gshift == 8
+                    && gTexturePixelFormat->Bshift == 0
+                    && gTexturePixelFormat->Amask == 0xFF000000u);
+            trueColorBlitToARGB8888(
+                static_cast<const unsigned char*>(gSdlSurface->pixels),
+                gSdlSurface->pitch,
+                tcPixels,
+                trueColorScreenGetPitch(),
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                gPaletteLut,
+                &gFadeTransform,
+                directARGB8888,
+                gTexturePixelFormat->Rshift,
+                gTexturePixelFormat->Gshift,
+                gTexturePixelFormat->Bshift,
+                gTexturePixelFormat->Amask,
+                static_cast<unsigned char*>(dstPixels),
+                dstPitch);
+        } else {
+            svgaBlitIndexedTo32(
+                static_cast<const unsigned char*>(gSdlSurface->pixels),
+                gSdlSurface->pitch,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                gPaletteLut,
+                static_cast<unsigned char*>(dstPixels),
+                dstPitch);
+        }
+
+        // If an active HD GPU backdrop is displaying under a UI window, punch alpha=0
+        // wherever the screen still matches the vanilla 8-bit backdrop so buttons,
+        // text, animations, and the mouse cursor composite crisply on top of 4K art.
+        const HdBackdropLayer* backdrop = hdTexturesGetActiveBackdrop();
+        if (backdrop != NULL && !backdrop->replaceEntireScreen && !backdrop->refIndexed.empty() && gTexturePixelFormat != NULL) {
+            const uint32_t alphaClearMask = ~gTexturePixelFormat->Amask;
+            int x1 = std::max(rect.x, backdrop->logicalX);
+            int y1 = std::max(rect.y, backdrop->logicalY);
+            int x2 = std::min(rect.x + rect.w, backdrop->logicalX + backdrop->logicalW);
+            int y2 = std::min(rect.y + rect.h, backdrop->logicalY + backdrop->logicalH);
+            const unsigned char* surfacePixels = static_cast<const unsigned char*>(gSdlSurface->pixels);
+            for (int py = y1; py < y2; ++py) {
+                const unsigned char* surfRow = surfacePixels + py * gSdlSurface->pitch;
+                const unsigned char* refRow = backdrop->refIndexed.data() + static_cast<size_t>(py - backdrop->logicalY) * static_cast<size_t>(backdrop->logicalW);
+                uint32_t* dstRow = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(dstPixels) + (py - rect.y) * dstPitch);
+                for (int px = x1; px < x2; ++px) {
+                    if (surfRow[px] == refRow[px - backdrop->logicalX]) {
+                        dstRow[px - rect.x] &= alphaClearMask;
+                    }
+                }
+            }
+        }
+
         SDL_UnlockTexture(gSdlTexture);
         svgaDirtyRectReset(&gDirtyRect);
     }
@@ -975,18 +1096,60 @@ void renderPresent()
 
     SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 255);
 
+    const HdBackdropLayer* backdrop = hdTexturesGetActiveBackdrop();
+    SDL_Texture* hdTex = NULL;
+    SDL_Rect hdDestRect = layout.destRect;
+    if (backdrop != NULL) {
+        hdTex = hdTexturesGetGpuTexture(gSdlRenderer, backdrop->relPath.c_str(), NULL, NULL);
+        if (hdTex != NULL) {
+            int mr = std::clamp(((255 * gFadeTransform.scaleR + 128) >> 8) + gFadeTransform.offsetR, 0, 255);
+            int mg = std::clamp(((255 * gFadeTransform.scaleG + 128) >> 8) + gFadeTransform.offsetG, 0, 255);
+            int mb = std::clamp(((255 * gFadeTransform.scaleB + 128) >> 8) + gFadeTransform.offsetB, 0, 255);
+            SDL_SetTextureColorMod(hdTex, static_cast<Uint8>(mr), static_cast<Uint8>(mg), static_cast<Uint8>(mb));
+
+            if (!backdrop->replaceEntireScreen && srcRect.w > 0 && srcRect.h > 0) {
+                double sx = static_cast<double>(layout.destRect.w) / static_cast<double>(srcRect.w);
+                double sy = static_cast<double>(layout.destRect.h) / static_cast<double>(srcRect.h);
+                hdDestRect.x = layout.destRect.x + static_cast<int>(std::lround((backdrop->logicalX - srcRect.x) * sx));
+                hdDestRect.y = layout.destRect.y + static_cast<int>(std::lround((backdrop->logicalY - srcRect.y) * sy));
+                hdDestRect.w = static_cast<int>(std::lround(backdrop->logicalW * sx));
+                hdDestRect.h = static_cast<int>(std::lround(backdrop->logicalH * sy));
+            }
+
+            if (backdrop->replaceEntireScreen) {
+                SDL_RenderClear(gSdlRenderer);
+                SDL_RenderCopy(gSdlRenderer, hdTex, NULL, &layout.destRect);
+                SDL_RenderPresent(gSdlRenderer);
+                return;
+            }
+        }
+    }
+
+    const bool blendOverlay = (hdTex != NULL && backdrop != NULL && !backdrop->refIndexed.empty());
+    SDL_SetTextureBlendMode(gSdlTexture, blendOverlay ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+
     if (layout.usePrescale && gRendererSupportsTarget) {
         int targetW = srcRect.w * layout.prescaleFactor;
         int targetH = srcRect.h * layout.prescaleFactor;
         ensurePrescaleTexture(targetW, targetH);
         if (gPrescaleTexture != NULL) {
+            SDL_SetTextureBlendMode(gPrescaleTexture, blendOverlay ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+
             // Pass 1: crisp nearest integer prescale into offscreen GPU target.
             SDL_SetRenderTarget(gSdlRenderer, gPrescaleTexture);
+            if (blendOverlay) {
+                SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 0);
+                SDL_RenderClear(gSdlRenderer);
+                SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 255);
+            }
             SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, NULL);
             SDL_SetRenderTarget(gSdlRenderer, NULL);
 
-            // Pass 2: smooth aspect-preserving linear fit to physical output.
+            // Pass 2: smooth aspect-preserving linear fit to physical output (over HD backdrop if active).
             SDL_RenderClear(gSdlRenderer);
+            if (blendOverlay) {
+                SDL_RenderCopy(gSdlRenderer, hdTex, NULL, &hdDestRect);
+            }
             SDL_RenderCopy(gSdlRenderer, gPrescaleTexture, NULL, &layout.destRect);
             SDL_RenderPresent(gSdlRenderer);
             return;
@@ -994,6 +1157,9 @@ void renderPresent()
     }
 
     SDL_RenderClear(gSdlRenderer);
+    if (blendOverlay) {
+        SDL_RenderCopy(gSdlRenderer, hdTex, NULL, &hdDestRect);
+    }
     SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, &layout.destRect);
     SDL_RenderPresent(gSdlRenderer);
 }

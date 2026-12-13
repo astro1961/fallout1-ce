@@ -8,6 +8,7 @@
 
 #include "plib/gnw/input.h"
 #include "plib/gnw/svga.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -23,6 +24,7 @@ static void setMixTableColor(int a1);
 static void setMixTable();
 static void buildBlendTable(unsigned char* ptr, unsigned char ch);
 static void rebuildColorBlendTables();
+static void syncTrueColorReferencePalette();
 static void maxfill();
 
 // 0x4FE0DC
@@ -525,11 +527,22 @@ bool loadColorTable(const char* path)
     }
 
     rebuildColorBlendTables();
+    syncTrueColorReferencePalette();
 
     // NOTE: Uninline.
     colorClose(handle);
 
     return true;
+}
+
+static void syncTrueColorReferencePalette()
+{
+    unsigned char refRgb888[768];
+    for (int index = 0; index < 768; index++) {
+        unsigned char c = cmap[index] <= 63 ? cmap[index] : 63;
+        refRgb888[index] = currentGammaTable8[c];
+    }
+    trueColorSetReferencePalette(refRgb888);
 }
 
 // 0x4C063C
@@ -543,6 +556,7 @@ void setColorPalette(unsigned char* pal)
 {
     memcpy(cmap, pal, sizeof(cmap));
     memset(mappedColor, 1, sizeof(mappedColor));
+    syncTrueColorReferencePalette();
 }
 
 // 0x4C0680
@@ -554,6 +568,7 @@ void setColorPaletteEntry(int entry, unsigned char r, unsigned char g, unsigned 
     cmap[baseIndex] = r;
     cmap[baseIndex + 1] = g;
     cmap[baseIndex + 2] = b;
+    syncTrueColorReferencePalette();
 }
 
 // 0x4C06A8
@@ -700,6 +715,7 @@ void colorGamma(double value)
         currentGammaTable8[i] = static_cast<unsigned char>(v8);
     }
 
+    syncTrueColorReferencePalette();
     setSystemPalette(systemCmap);
 }
 
@@ -778,6 +794,7 @@ bool colorPopColorPalette()
     }
 
     rebuildColorBlendTables();
+    syncTrueColorReferencePalette();
 
     return true;
 }

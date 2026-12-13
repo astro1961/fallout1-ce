@@ -1,0 +1,106 @@
+#ifndef FALLOUT_PLIB_GNW_TRUECOLOR_H_
+#define FALLOUT_PLIB_GNW_TRUECOLOR_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace fallout {
+
+// Affine per-channel fade/tint transform (8.8 fixed point scale + signed offset)
+// automatically derived from active screen palette vs reference palette so that
+// fadeSystemPalette(), black/white fades, and color flashes smoothly affect
+// 32-bit TrueColor map pixels and HD textures.
+typedef struct TrueColorFadeTransform {
+    int scaleR = 256;
+    int scaleG = 256;
+    int scaleB = 256;
+    int offsetR = 0;
+    int offsetG = 0;
+    int offsetB = 0;
+    bool isIdentity = true;
+} TrueColorFadeTransform;
+
+// Global toggle (controlled via f1_res.ini TRUECOLOR_LIGHTING=1).
+void trueColorSetEnabled(bool enabled);
+bool trueColorIsEnabled();
+
+// Reference 24-bit RGB palette (gamma-corrected cmap[0..255]).
+void trueColorSetReferencePalette(const unsigned char* rgb888);
+void trueColorGetReferenceRgb(unsigned char index, unsigned char* r, unsigned char* g, unsigned char* b);
+const unsigned char* trueColorGetReferencePalette();
+
+// Compute best-fit affine fade transform from reference palette to active screen palette.
+void trueColorComputeFadeTransform(
+    const unsigned char* refRgb888,
+    const unsigned char* activeRgb888,
+    TrueColorFadeTransform* outTransform);
+
+// Pure 24-bit lighting and blending math (returns 0xFFRRGGBB, or 0 for palette fallback).
+uint32_t trueColorApplyLight(unsigned char r, unsigned char g, unsigned char b, int light);
+uint32_t trueColorApplyLightIndexed(unsigned char index, int light);
+uint32_t trueColorScaleRgb(uint32_t rgb, int light);
+uint32_t trueColorBlendMask(uint32_t fgRgb, uint32_t bgRgb, unsigned char mask);
+uint32_t trueColorBlendTranslucent(uint32_t bgRgb, unsigned char tintIndex, unsigned char weight, int light);
+uint32_t trueColorBlendRgba(uint32_t bgRgb, unsigned char r, unsigned char g, unsigned char b, unsigned char a, int light);
+uint32_t trueColorApplyFade(uint32_t rgb, const TrueColorFadeTransform* fade);
+
+// Map window (display_win) parallel 32-bit TrueColor framebuffer.
+bool trueColorMapInit(const unsigned char* sourceBuf, int width, int height);
+void trueColorMapExit();
+bool trueColorMapIsTarget(const unsigned char* destBuf);
+bool trueColorMapContainsPtr(const unsigned char* destPtr, int* outX, int* outY);
+const unsigned char* trueColorMapGetSourceBuf();
+uint32_t* trueColorMapGetPixels();
+int trueColorMapGetWidth();
+int trueColorMapGetHeight();
+int trueColorMapGetPitch();
+
+void trueColorMapClearRect(int x, int y, int width, int height);
+void trueColorMapClearPixel(int x, int y);
+void trueColorMapClearTransMask(const unsigned char* src, int srcWidth, int srcHeight, int srcPitch, int destX, int destY);
+void trueColorMapScroll(int screenDx, int screenDy);
+
+// Screen-space parallel 32-bit TrueColor framebuffer (mirrors gSdlSurface).
+bool trueColorScreenInit(int width, int height);
+void trueColorScreenExit();
+uint32_t* trueColorScreenGetPixels();
+int trueColorScreenGetWidth();
+int trueColorScreenGetHeight();
+int trueColorScreenGetPitch();
+
+void trueColorScreenBlitFromMap(int srcX, int srcY, int width, int height, int destX, int destY);
+void trueColorScreenClearRect(int x, int y, int width, int height);
+void trueColorScreenApplyMouseMask(
+    const unsigned char* shape,
+    int shapePitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    int destX,
+    int destY,
+    unsigned char transColor);
+
+// Composite 8-bit indexed surface + optional 32-bit TrueColor layer into ARGB8888 texture memory.
+void trueColorBlitToARGB8888(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const uint32_t* paletteLut,
+    const TrueColorFadeTransform* fade,
+    bool directARGB8888,
+    unsigned char rShift,
+    unsigned char gShift,
+    unsigned char bShift,
+    uint32_t aMask,
+    unsigned char* dst,
+    int dstPitch);
+
+} // namespace fallout
+
+#endif /* FALLOUT_PLIB_GNW_TRUECOLOR_H_ */

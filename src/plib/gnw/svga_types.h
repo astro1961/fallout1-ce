@@ -29,6 +29,8 @@ typedef struct VideoOptions {
     bool vsync = true;
     int fpsLimit = 60;
     VideoScaleFilter scaleFilter = VIDEO_SCALE_FILTER_SHARP;
+    bool trueColorLighting = true;
+    bool hdTextures = true;
     char renderer[32] = "";
 } VideoOptions;
 

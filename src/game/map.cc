@@ -40,6 +40,7 @@
 #include "plib/gnw/intrface.h"
 #include "plib/gnw/memory.h"
 #include "plib/gnw/svga.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -291,6 +292,8 @@ int iso_init()
         return -1;
     }
 
+    trueColorMapInit(display_buf, screenGetWidth(), screenGetHeight());
+
     if (win_get_rect(display_win, &map_display_rect) != 0) {
         debug_printf("win_get_rect failed in iso_init\n");
         return -1;
@@ -360,6 +363,7 @@ void iso_exit()
     tile_exit();
     art_exit();
 
+    trueColorMapExit();
     win_delete(display_win);
 
     // NOTE: Uninline.
@@ -778,7 +782,7 @@ int map_scroll(int dx, int dy)
     if (screenDy < 0) {
         r1.lry = r1.uly - screenDy;
         src = display_buf + pitch * (height - 1);
-        dest = display_buf + pitch * (scr_size.lry - scr_size.uly - 100);
+        dest = display_buf + pitch * (scr_size.lry - scr_size.uly);
         if (screenDx < 0) {
             dest -= screenDx;
         } else {
@@ -803,6 +807,8 @@ int map_scroll(int dx, int dy)
         dest += step;
         src += step;
     }
+
+    trueColorMapScroll(screenDx, screenDy);
 
     if (screenDx != 0) {
         map_scroll_refresh(&r2);
@@ -1616,6 +1622,11 @@ static void map_scroll_refresh_game(Rect* rect)
         rectGetHeight(&rectToUpdate),
         rectGetWidth(&map_display_rect),
         0);
+    trueColorMapClearRect(
+        rectToUpdate.ulx,
+        rectToUpdate.uly,
+        rectGetWidth(&rectToUpdate),
+        rectGetHeight(&rectToUpdate));
 
     square_render_floor(&rectToUpdate, map_elevation);
     grid_render(&rectToUpdate, map_elevation);
@@ -1638,6 +1649,11 @@ static void map_scroll_refresh_mapper(Rect* rect)
         rectGetHeight(&rectToUpdate),
         rectGetWidth(&map_display_rect),
         0);
+    trueColorMapClearRect(
+        rectToUpdate.ulx,
+        rectToUpdate.uly,
+        rectGetWidth(&rectToUpdate),
+        rectGetHeight(&rectToUpdate));
 
     square_render_floor(&rectToUpdate, map_elevation);
     grid_render(&rectToUpdate, map_elevation);

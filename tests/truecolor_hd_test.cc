@@ -1,0 +1,403 @@
+#include <assert.h>
+#include <filesystem>
+#include <stdio.h>
+#include <string.h>
+#include <vector>
+
+#include "plib/gnw/hd_textures.h"
+#include "plib/gnw/png_decoder.h"
+#include "plib/gnw/svga.h"
+#include "plib/gnw/truecolor.h"
+
+namespace fallout {
+
+// Minimal stub needed by hd_textures.cc without linking full svga.cc.
+void screenMarkFullDirty() {}
+
+namespace {
+
+static uint32_t crc32Bytes(const unsigned char* data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            if (crc & 1u) {
+                crc = (crc >> 1) ^ 0xEDB88320u;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    return ~crc;
+}
+
+static uint32_t adler32Bytes(const unsigned char* data, size_t len)
+{
+    uint32_t s1 = 1;
+    uint32_t s2 = 0;
+    for (size_t i = 0; i < len; ++i) {
+        s1 = (s1 + data[i]) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+    return (s2 << 16) | s1;
+}
+
+static void appendBe32(std::vector<unsigned char>& out, uint32_t v)
+{
+    out.push_back(static_cast<unsigned char>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<unsigned char>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<unsigned char>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<unsigned char>(v & 0xFFu));
+}
+
+static void appendChunk(std::vector<unsigned char>& out, const char type[4], const std::vector<unsigned char>& data)
+{
+    appendBe32(out, static_cast<uint32_t>(data.size()));
+    size_t crcStart = out.size();
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), data.begin(), data.end());
+    uint32_t crc = crc32Bytes(out.data() + crcStart, 4 + data.size());
+    appendBe32(out, crc);
+}
+
+// Builds a valid uncompressed-deflate PNG for testing (colorType 6 RGBA or 2 RGB or 3 Indexed).
+static std::vector<unsigned char> buildTestPng(
+    int width,
+    int height,
+    int colorType,
+    const std::vector<unsigned char>& rawScanlines,
+    const std::vector<unsigned char>* palette = NULL,
+    const std::vector<unsigned char>* trns = NULL)
+{
+    std::vector<unsigned char> png = { 137, 80, 78, 71, 13, 10, 26, 10 };
+
+    std::vector<unsigned char> ihdr;
+    appendBe32(ihdr, static_cast<uint32_t>(width));
+    appendBe32(ihdr, static_cast<uint32_t>(height));
+    ihdr.push_back(8); // bit depth
+    ihdr.push_back(static_cast<unsigned char>(colorType));
+    ihdr.push_back(0); // compression
+    ihdr.push_back(0); // filter
+    ihdr.push_back(0); // interlace
+    appendChunk(png, "IHDR", ihdr);
+
+    if (palette != NULL && !palette->empty()) {
+        appendChunk(png, "PLTE", *palette);
+    }
+    if (trns != NULL && !trns->empty()) {
+        appendChunk(png, "tRNS", *trns);
+    }
+
+    // Wrap rawScanlines in a valid zlib stream using stored deflate blocks.
+    std::vector<unsigned char> zlib;
+    zlib.push_back(0x78);
+    zlib.push_back(0x01);
+
+    size_t offset = 0;
+    while (offset < rawScanlines.size()) {
+        size_t chunk = rawScanlines.size() - offset;
+        if (chunk > 65535u) {
+            chunk = 65535u;
+        }
+        bool last = (offset + chunk == rawScanlines.size());
+        zlib.push_back(last ? 0x01u : 0x00u);
+        uint16_t len = static_cast<uint16_t>(chunk);
+        uint16_t nlen = static_cast<uint16_t>(~len);
+        zlib.push_back(static_cast<unsigned char>(len & 0xFFu));
+        zlib.push_back(static_cast<unsigned char>(len >> 8));
+        zlib.push_back(static_cast<unsigned char>(nlen & 0xFFu));
+        zlib.push_back(static_cast<unsigned char>(nlen >> 8));
+        zlib.insert(zlib.end(), rawScanlines.begin() + offset, rawScanlines.begin() + offset + chunk);
+        offset += chunk;
+    }
+
+    appendBe32(zlib, adler32Bytes(rawScanlines.data(), rawScanlines.size()));
+    appendChunk(png, "IDAT", zlib);
+    appendChunk(png, "IEND", {});
+    return png;
+}
+
+static void testTrueColorLightingMath()
+{
+    unsigned char refPal[256 * 3];
+    for (int i = 0; i < 256; ++i) {
+        refPal[i * 3 + 0] = static_cast<unsigned char>(i);
+        refPal[i * 3 + 1] = static_cast<unsigned char>((i * 2) & 0xFF);
+        refPal[i * 3 + 2] = static_cast<unsigned char>(255 - i);
+    }
+    trueColorSetReferencePalette(refPal);
+    trueColorSetEnabled(true);
+
+    // 0 light -> pure black (opaque alpha 0xFF)
+    assert(trueColorApplyLight(200, 100, 50, 0) == 0xFF000000u);
+
+    // 50% light -> exact 24-bit half brightness (no 5-bit RGB555 stepping)
+    assert(trueColorApplyLight(200, 100, 50, 0x8000) == 0xFF643219u);
+
+    // 100% light -> exact original RGB
+    assert(trueColorApplyLight(200, 100, 50, 0x10000) == 0xFFC86432u);
+
+    // 150% light -> smooth highlight halfway to white
+    uint32_t hi = trueColorApplyLight(100, 150, 200, 0x18000);
+    assert(((hi >> 16) & 0xFFu) == 178u);
+    assert(((hi >> 8) & 0xFFu) == 203u);
+    assert((hi & 0xFFu) == 228u);
+
+    // 200% light -> pure white
+    assert(trueColorApplyLight(10, 20, 30, 0x20000) == 0xFFFFFFFFu);
+
+    // Index 0 (transparent) and >= 0xE5 (emissive/palette-cycled) return 0 to fall back to LUT.
+    assert(trueColorApplyLightIndexed(0, 0x10000) == 0u);
+    assert(trueColorApplyLightIndexed(0xE5, 0x10000) == 0u);
+    assert(trueColorApplyLightIndexed(0xFF, 0x10000) == 0u);
+    assert(trueColorApplyLightIndexed(100, 0x10000) != 0u);
+
+    // Wall mask blend (50/50 at m=64)
+    uint32_t blended = trueColorBlendMask(0xFFFF0000u, 0xFF0000FFu, 64);
+    assert(((blended >> 16) & 0xFFu) == 128u);
+    assert(((blended >> 8) & 0xFFu) == 0u);
+    assert((blended & 0xFFu) == 128u);
+
+    // RGBA blend with lighting
+    uint32_t rgbaBlended = trueColorBlendRgba(0xFF000000u, 200, 100, 50, 128, 0x10000);
+    assert(((rgbaBlended >> 16) & 0xFFu) == 100u);
+    assert(((rgbaBlended >> 8) & 0xFFu) == 50u);
+    assert((rgbaBlended & 0xFFu) == 25u);
+}
+
+static void testTrueColorFadeTransform()
+{
+    unsigned char refPal[256 * 3];
+    unsigned char activePal[256 * 3];
+    for (int i = 0; i < 256; ++i) {
+        refPal[i * 3 + 0] = static_cast<unsigned char>(i);
+        refPal[i * 3 + 1] = static_cast<unsigned char>((i * 3) & 0xFF);
+        refPal[i * 3 + 2] = static_cast<unsigned char>(255 - i);
+    }
+
+    // Identity
+    TrueColorFadeTransform xf;
+    trueColorComputeFadeTransform(refPal, refPal, &xf);
+    assert(xf.isIdentity);
+    assert(trueColorApplyFade(0xFF804020u, &xf) == 0xFF804020u);
+
+    // 50% fade to black
+    for (int i = 0; i < 256 * 3; ++i) {
+        activePal[i] = static_cast<unsigned char>(refPal[i] / 2);
+    }
+    trueColorComputeFadeTransform(refPal, activePal, &xf);
+    assert(!xf.isIdentity);
+    uint32_t half = trueColorApplyFade(0xFFC86432u, &xf);
+    int hr = static_cast<int>((half >> 16) & 0xFFu);
+    int hg = static_cast<int>((half >> 8) & 0xFFu);
+    int hb = static_cast<int>(half & 0xFFu);
+    assert(hr >= 98 && hr <= 102);
+    assert(hg >= 48 && hg <= 52);
+    assert(hb >= 23 && hb <= 27);
+
+    // Full black
+    memset(activePal, 0, sizeof(activePal));
+    trueColorComputeFadeTransform(refPal, activePal, &xf);
+    assert(!xf.isIdentity);
+    assert(trueColorApplyFade(0xFFC86432u, &xf) == 0xFF000000u);
+
+    // 50% fade to white
+    for (int i = 0; i < 256 * 3; ++i) {
+        activePal[i] = static_cast<unsigned char>((static_cast<int>(refPal[i]) + 255) / 2);
+    }
+    trueColorComputeFadeTransform(refPal, activePal, &xf);
+    assert(!xf.isIdentity);
+    uint32_t whiteHalf = trueColorApplyFade(0xFF000000u, &xf);
+    int wr = static_cast<int>((whiteHalf >> 16) & 0xFFu);
+    assert(wr >= 126 && wr <= 129);
+}
+
+static void testMapScreenAndMouseMask()
+{
+    const int W = 16;
+    const int H = 16;
+    std::vector<unsigned char> mapBuf(W * H, 10);
+    assert(trueColorMapInit(mapBuf.data(), W, H));
+    assert(trueColorScreenInit(W, H));
+
+    uint32_t* mapTc = trueColorMapGetPixels();
+    for (int i = 0; i < W * H; ++i) {
+        mapTc[i] = 0xFF112233u;
+    }
+
+    // Blit map to screen
+    trueColorScreenBlitFromMap(0, 0, W, H, 0, 0);
+    assert(trueColorScreenGetPixels()[0] == 0xFF112233u);
+
+    // Apply 4x4 mouse cursor where (1,1) is opaque and corners are transparent (0)
+    unsigned char shape[16];
+    memset(shape, 0, sizeof(shape));
+    shape[1 * 4 + 1] = 250; // opaque cursor pixel
+    trueColorScreenApplyMouseMask(shape, 4, 0, 0, 4, 4, 2, 2, 0);
+
+    // Corner of cursor box (2,2) stays TrueColor; opaque pixel (3,3) falls back to 8-bit LUT (0)
+    assert(trueColorScreenGetPixels()[2 * W + 2] == 0xFF112233u);
+    assert(trueColorScreenGetPixels()[3 * W + 3] == 0u);
+
+    // Composite into ARGB8888 destination
+    uint32_t lut[256];
+    for (int i = 0; i < 256; ++i) lut[i] = 0xFFAA0000u | static_cast<uint32_t>(i);
+    mapBuf[3 * W + 3] = 250;
+    std::vector<uint32_t> out(W * H, 0);
+    TrueColorFadeTransform id;
+    trueColorBlitToARGB8888(
+        mapBuf.data(), W,
+        trueColorScreenGetPixels(), W,
+        0, 0, W, H,
+        lut, &id,
+        true, 16, 8, 0, 0xFF000000u,
+        reinterpret_cast<unsigned char*>(out.data()), W * 4);
+    assert(out[2 * W + 2] == 0xFF112233u);
+    assert(out[3 * W + 3] == lut[250]);
+
+    // Test map scroll
+    trueColorMapClearRect(0, 0, W, H);
+    mapTc[4 * W + 4] = 0xFFABCDEFu;
+    trueColorMapScroll(2, 1); // shift left by 2, up by 1 -> (4,4) moves to (2,3)
+    assert(mapTc[3 * W + 2] == 0xFFABCDEFu);
+
+    trueColorScreenExit();
+    trueColorMapExit();
+}
+
+static void testPngDecoderAndResampler()
+{
+    // 1. 2x2 RGBA PNG using filter 0 (None) + filter 1 (Sub)
+    std::vector<unsigned char> scanlines = {
+        0, 255, 0, 0, 255, 0, 255, 0, 128,        // row 0 (None): red opaque, green 50%
+        1, 0, 0, 255, 255, 10, 20, 0, 0           // row 1 (Sub): blue (0,0,255,255), then (10,20,255,255)
+    };
+    std::vector<unsigned char> png = buildTestPng(2, 2, 6, scanlines);
+
+    PngImage img;
+    assert(pngDecodeMemory(png.data(), png.size(), &img));
+    assert(img.width == 2 && img.height == 2);
+    assert(img.rgba[0] == 255 && img.rgba[1] == 0 && img.rgba[2] == 0 && img.rgba[3] == 255);
+    assert(img.rgba[4] == 0 && img.rgba[5] == 255 && img.rgba[6] == 0 && img.rgba[7] == 128);
+    assert(img.rgba[8] == 0 && img.rgba[9] == 0 && img.rgba[10] == 255 && img.rgba[11] == 255);
+    assert(img.rgba[12] == 10 && img.rgba[13] == 20 && img.rgba[14] == 255 && img.rgba[15] == 255);
+
+    // 2. Indexed PLTE + tRNS PNG
+    std::vector<unsigned char> pal = { 10, 20, 30, 200, 150, 100 };
+    std::vector<unsigned char> trns = { 0, 255 };
+    std::vector<unsigned char> idxScan = { 0, 0, 1 };
+    std::vector<unsigned char> idxPng = buildTestPng(2, 1, 3, idxScan, &pal, &trns);
+    PngImage idxImg;
+    assert(pngDecodeMemory(idxPng.data(), idxPng.size(), &idxImg));
+    assert(idxImg.width == 2 && idxImg.height == 1);
+    assert(idxImg.rgba[3] == 0);
+    assert(idxImg.rgba[4] == 200 && idxImg.rgba[5] == 150 && idxImg.rgba[6] == 100 && idxImg.rgba[7] == 255);
+
+    // 3. Reject garbage/truncated PNG cleanly
+    unsigned char garbage[16] = { 1, 2, 3, 4 };
+    assert(!pngDecodeMemory(garbage, sizeof(garbage), &img));
+    assert(!pngDecodeMemory(png.data(), 20, &img));
+
+    // 4. Resampler (4x4 -> 2x2 area downsample & 2x2 -> 4x4 bilinear upscale)
+    PngImage hi;
+    hi.width = 4;
+    hi.height = 4;
+    hi.rgba.resize(4 * 4 * 4, 255);
+    for (int i = 0; i < 16; ++i) {
+        hi.rgba[i * 4 + 0] = 100;
+        hi.rgba[i * 4 + 1] = 150;
+        hi.rgba[i * 4 + 2] = 200;
+        hi.rgba[i * 4 + 3] = 255;
+    }
+    PngImage down;
+    assert(pngResampleRGBA(hi, 2, 2, &down));
+    assert(down.width == 2 && down.height == 2);
+    assert(down.rgba[0] == 100 && down.rgba[1] == 150 && down.rgba[2] == 200 && down.rgba[3] == 255);
+
+    PngImage up;
+    assert(pngResampleRGBA(down, 4, 4, &up));
+    assert(up.width == 4 && up.height == 4);
+    assert(up.rgba[0] == 100 && up.rgba[1] == 150 && up.rgba[2] == 200 && up.rgba[3] == 255);
+}
+
+static void testHdTextureManagerDiscoveryAndBlit()
+{
+    std::filesystem::path root = std::filesystem::temp_directory_path() / "fallout_hd_test_root";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / "art" / "intrface", ec);
+    std::filesystem::create_directories(root / "art" / "tiles", ec);
+    std::filesystem::create_directories(root / "art" / "critters", ec);
+
+    // Write 4x4 solid bright cyan PNG
+    std::vector<unsigned char> scan;
+    for (int y = 0; y < 4; ++y) {
+        scan.push_back(0); // filter None
+        for (int x = 0; x < 4; ++x) {
+            scan.push_back(40);
+            scan.push_back(200);
+            scan.push_back(240);
+            scan.push_back(255);
+        }
+    }
+    std::vector<unsigned char> png = buildTestPng(4, 4, 6, scan);
+
+    auto writeBytes = [&](const std::filesystem::path& p) {
+        FILE* f = fopen(p.string().c_str(), "wb");
+        assert(f != NULL);
+        assert(fwrite(png.data(), 1, png.size(), f) == png.size());
+        fclose(f);
+    };
+
+    writeBytes(root / "art" / "intrface" / "MainMenu.PNG");
+    writeBytes(root / "art" / "tiles" / "edg3000.png");
+    writeBytes(root / "art" / "critters" / "hmjmpsaa_d2_f3.png");
+
+    hdTexturesSetEnabled(true);
+    assert(hdTexturesInit(root.string().c_str()));
+    assert(hdTexturesHasAnyOverrides());
+    assert(hdTexturesGetIndexedCount() == 3u);
+
+    // Case-insensitive & slash-normalized lookup
+    std::string resolved;
+    assert(hdTexturesResolveFile("ART\\INTRFACE\\mainmenu.png", &resolved));
+    assert(hdTexturesResolveArt("art\\tiles\\EDG3000.FRM", 0, 0, &resolved));
+    assert(hdTexturesResolveArt("art\\critters\\hmjmpsaa.frm", 2, 3, &resolved));
+    assert(!hdTexturesResolveArt("art\\critters\\hmjmpsaa.frm", 1, 0, &resolved));
+
+    // Decode + 2x downsample + cache hit
+    const PngImage* tileImg = hdTexturesGetArtRgba("art\\tiles\\edg3000.frm", 0, 0, 2, 2);
+    assert(tileImg != NULL);
+    assert(tileImg->width == 2 && tileImg->height == 2);
+    assert(tileImg->rgba[0] == 40 && tileImg->rgba[1] == 200 && tileImg->rgba[2] == 240);
+    // Second fetch hits RAM LRU cache
+    assert(hdTexturesGetArtRgba("art\\tiles\\edg3000.frm", 0, 0, 2, 2) == tileImg);
+
+    // Blit HD RGBA onto map TrueColor buffer at 50% light
+    std::vector<unsigned char> mapBuf(8 * 8, 0);
+    assert(trueColorMapInit(mapBuf.data(), 8, 8));
+    hdTexturesBlitMapRgba(tileImg, 0, 0, 2, 2, 1, 1, 0x8000);
+    uint32_t px = trueColorMapGetPixels()[1 * 8 + 1];
+    assert(((px >> 16) & 0xFFu) == 20u);
+    assert(((px >> 8) & 0xFFu) == 100u);
+    assert((px & 0xFFu) == 120u);
+
+    trueColorMapExit();
+    hdTexturesExit();
+    std::filesystem::remove_all(root, ec);
+}
+
+} // namespace
+} // namespace fallout
+
+int main()
+{
+    fallout::testTrueColorLightingMath();
+    fallout::testTrueColorFadeTransform();
+    fallout::testMapScreenAndMouseMask();
+    fallout::testPngDecoderAndResampler();
+    fallout::testHdTextureManagerDiscoveryAndBlit();
+    printf("truecolor_hd_test passed!\n");
+    return 0;
+}

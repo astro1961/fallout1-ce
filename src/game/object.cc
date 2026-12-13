@@ -25,9 +25,11 @@
 #include "plib/color/color.h"
 #include "plib/gnw/debug.h"
 #include "plib/gnw/grbuf.h"
+#include "plib/gnw/hd_textures.h"
 #include "plib/gnw/input.h"
 #include "plib/gnw/memory.h"
 #include "plib/gnw/svga.h"
+#include "plib/gnw/truecolor.h"
 
 namespace fallout {
 
@@ -2554,23 +2556,37 @@ void dark_trans_buf_to_buf(unsigned char* src, int srcWidth, int srcHeight, int 
     // TODO: Name might be confusing.
     int lightModifier = light >> 9;
 
+    const bool useTc = trueColorMapIsTarget(dest);
+    uint32_t* tcDst = useTc ? (trueColorMapGetPixels() + trueColorMapGetPitch() * destY + destX) : NULL;
+    int tcStep = useTc ? (trueColorMapGetPitch() - srcWidth) : 0;
+
     for (int y = 0; y < srcHeight; y++) {
         for (int x = 0; x < srcWidth; x++) {
             unsigned char b = *sp;
             if (b != 0) {
+                unsigned char orig = b;
                 if (b < 0xE5) {
                     b = intensityColorTable[b][lightModifier];
                 }
 
                 *dp = b;
+                if (useTc) {
+                    *tcDst = trueColorApplyLightIndexed(orig, light);
+                }
             }
 
             sp++;
             dp++;
+            if (useTc) {
+                tcDst++;
+            }
         }
 
         sp += srcStep;
         dp += destStep;
+        if (useTc) {
+            tcDst += tcStep;
+        }
     }
 }
 
@@ -2581,6 +2597,11 @@ void dark_translucent_trans_buf_to_buf(unsigned char* src, int srcWidth, int src
     int destStep = destPitch - srcWidth;
     int lightModifier = light >> 9;
 
+    const bool useTc = trueColorMapIsTarget(dest);
+    uint32_t* tcDst = useTc ? (trueColorMapGetPixels() + trueColorMapGetPitch() * destY + destX) : NULL;
+    int tcStep = useTc ? (trueColorMapGetPitch() - srcWidth) : 0;
+    unsigned char tintIndex = a10[7 * 256];
+
     dest += destPitch * destY + destX;
 
     for (int y = 0; y < srcHeight; y++) {
@@ -2588,17 +2609,36 @@ void dark_translucent_trans_buf_to_buf(unsigned char* src, int srcWidth, int src
             unsigned char srcByte = *src;
             if (srcByte != 0) {
                 unsigned char destByte = *dest;
-                unsigned int index = a11[srcByte] << 8;
+                unsigned char weight = a11[srcByte];
+                unsigned int index = static_cast<unsigned int>(weight) << 8;
                 index = a10[index + destByte];
                 *dest = intensityColorTable[index][lightModifier];
+
+                if (useTc) {
+                    uint32_t bgRgb = *tcDst;
+                    if ((bgRgb & 0xFF000000u) == 0u) {
+                        unsigned char br = 0;
+                        unsigned char bg = 0;
+                        unsigned char bb = 0;
+                        trueColorGetReferenceRgb(destByte, &br, &bg, &bb);
+                        bgRgb = 0xFF000000u | (static_cast<uint32_t>(br) << 16) | (static_cast<uint32_t>(bg) << 8) | static_cast<uint32_t>(bb);
+                    }
+                    *tcDst = trueColorBlendTranslucent(bgRgb, tintIndex, weight, light);
+                }
             }
 
             src++;
             dest++;
+            if (useTc) {
+                tcDst++;
+            }
         }
 
         src += srcStep;
         dest += destStep;
+        if (useTc) {
+            tcDst += tcStep;
+        }
     }
 }
 
@@ -2608,19 +2648,48 @@ void intensity_mask_buf_to_buf(unsigned char* src, int srcWidth, int srcHeight, 
     int srcStep = srcPitch - srcWidth;
     int destStep = destPitch - srcWidth;
     int maskStep = maskPitch - srcWidth;
+    int rawLight = light;
     light >>= 9;
+
+    int mapX = 0;
+    int mapY = 0;
+    const bool useTc = trueColorMapContainsPtr(dest, &mapX, &mapY);
+    uint32_t* tcDst = useTc ? (trueColorMapGetPixels() + trueColorMapGetPitch() * mapY + mapX) : NULL;
+    int tcStep = useTc ? (trueColorMapGetPitch() - srcWidth) : 0;
 
     for (int y = 0; y < srcHeight; y++) {
         for (int x = 0; x < srcWidth; x++) {
-            unsigned char b = *src;
-            if (b != 0) {
-                b = intensityColorTable[b][light];
+            unsigned char orig = *src;
+            if (orig != 0) {
+                unsigned char b = intensityColorTable[orig][light];
                 unsigned char m = *mask;
                 if (m != 0) {
                     unsigned char d = *dest;
                     int q = intensityColorTable[d][128 - m];
-                    m = intensityColorTable[b][m];
-                    b = colorMixAddTable[m][q];
+                    unsigned char bm = intensityColorTable[b][m];
+                    b = colorMixAddTable[bm][q];
+
+                    if (useTc) {
+                        uint32_t fgRgb = trueColorApplyLightIndexed(orig, rawLight);
+                        if (fgRgb == 0u) {
+                            unsigned char fr = 0;
+                            unsigned char fg = 0;
+                            unsigned char fb = 0;
+                            trueColorGetReferenceRgb(orig, &fr, &fg, &fb);
+                            fgRgb = 0xFF000000u | (static_cast<uint32_t>(fr) << 16) | (static_cast<uint32_t>(fg) << 8) | static_cast<uint32_t>(fb);
+                        }
+                        uint32_t bgRgb = *tcDst;
+                        if ((bgRgb & 0xFF000000u) == 0u) {
+                            unsigned char br = 0;
+                            unsigned char bg = 0;
+                            unsigned char bb = 0;
+                            trueColorGetReferenceRgb(d, &br, &bg, &bb);
+                            bgRgb = 0xFF000000u | (static_cast<uint32_t>(br) << 16) | (static_cast<uint32_t>(bg) << 8) | static_cast<uint32_t>(bb);
+                        }
+                        *tcDst = trueColorBlendMask(fgRgb, bgRgb, m);
+                    }
+                } else if (useTc) {
+                    *tcDst = trueColorApplyLightIndexed(orig, rawLight);
                 }
                 *dest = b;
             }
@@ -2628,11 +2697,17 @@ void intensity_mask_buf_to_buf(unsigned char* src, int srcWidth, int srcHeight, 
             src++;
             dest++;
             mask++;
+            if (useTc) {
+                tcDst++;
+            }
         }
 
         src += srcStep;
         dest += destStep;
         mask += maskStep;
+        if (useTc) {
+            tcDst += tcStep;
+        }
     }
 }
 
@@ -4552,6 +4627,7 @@ static void obj_render_outline(Object* object, Rect* rect)
         unsigned char v54 = color;
         unsigned char* dest14 = dest;
         unsigned char* src15 = src;
+        uint32_t* tcMapPixels = trueColorMapIsTarget(back_buf) ? trueColorMapGetPixels() : NULL;
         for (int y = 0; y < frameHeight; y++) {
             bool cycle = true;
             if (v44 != 0) {
@@ -4576,6 +4652,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             v20 = v54;
                         }
                         *(dest14 - 1) = v20;
+                        if (tcMapPixels != NULL) {
+                            tcMapPixels[v22 - 1] = 0;
+                        }
                     }
                     cycle = false;
                 } else if (*src15 == 0 && !cycle) {
@@ -4587,6 +4666,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             v21 = v54;
                         }
                         *dest14 = v21 & 0xFF;
+                        if (tcMapPixels != NULL) {
+                            tcMapPixels[v22] = 0;
+                        }
                     }
                     cycle = true;
                 }
@@ -4602,6 +4684,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             *dest14 = v48[(v47[v54] << 8) + *dest14];
                         } else {
                             *dest14 = v54;
+                        }
+                        if (tcMapPixels != NULL && dest14 - back_buf < buf_size) {
+                            tcMapPixels[dest14 - back_buf] = 0;
                         }
                     }
                 }
@@ -4635,6 +4720,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             } else {
                                 *v29 = v28;
                             }
+                            if (tcMapPixels != NULL) {
+                                tcMapPixels[v29 - back_buf] = 0;
+                            }
                         }
                     }
                     cycle = false;
@@ -4644,6 +4732,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             *dest27 = v48[(v47[v28] << 8) + *dest27];
                         } else {
                             *dest27 = v28;
+                        }
+                        if (tcMapPixels != NULL) {
+                            tcMapPixels[dest27 - back_buf] = 0;
                         }
                     }
                     cycle = true;
@@ -4661,6 +4752,9 @@ static void obj_render_outline(Object* object, Rect* rect)
                             *dest27 = v48[(v47[v28] << 8) + *dest27];
                         } else {
                             *dest27 = v28;
+                        }
+                        if (tcMapPixels != NULL) {
+                            tcMapPixels[dest27 - back_buf] = 0;
                         }
                     }
                 }
@@ -4848,6 +4942,37 @@ static void obj_render_object(Object* object, Rect* rect, int light)
                         mask + eggWidth * (updatedEggRect.uly - eggRect.uly) + (updatedEggRect.ulx - eggRect.ulx),
                         eggWidth,
                         light);
+
+                    if (hdTexturesHasAnyOverrides() && trueColorMapIsTarget(back_buf)) {
+                        const PngImage* hdObj = hdTexturesGetArtRgba(art_get_name(object->fid), object->rotation, object->frame, frameWidth, frameHeight);
+                        if (hdObj != NULL) {
+                            for (int i = 0; i < 4; i++) {
+                                Rect* v21 = &(rects[i]);
+                                if (v21->ulx <= v21->lrx && v21->uly <= v21->lry) {
+                                    hdTexturesBlitMapRgba(
+                                        hdObj,
+                                        v21->ulx - object->sx,
+                                        v21->uly - object->sy,
+                                        v21->lrx - v21->ulx + 1,
+                                        v21->lry - v21->uly + 1,
+                                        v21->ulx,
+                                        v21->uly,
+                                        light);
+                                }
+                            }
+                            hdTexturesBlitMapRgbaMasked(
+                                hdObj,
+                                updatedEggRect.ulx - object->sx,
+                                updatedEggRect.uly - object->sy,
+                                updatedEggRect.lrx - updatedEggRect.ulx + 1,
+                                updatedEggRect.lry - updatedEggRect.uly + 1,
+                                updatedEggRect.ulx,
+                                updatedEggRect.uly,
+                                mask + eggWidth * (updatedEggRect.uly - eggRect.uly) + (updatedEggRect.ulx - eggRect.ulx),
+                                eggWidth,
+                                light);
+                        }
+                    }
                     art_ptr_unlock(eggHandle);
                     art_ptr_unlock(cacheEntry);
                     return;
@@ -4876,6 +5001,20 @@ static void obj_render_object(Object* object, Rect* rect, int light)
         break;
     default:
         dark_trans_buf_to_buf(src, objectWidth, objectHeight, frameWidth, back_buf, objectRect.ulx, objectRect.uly, buf_full, light);
+        if (hdTexturesHasAnyOverrides() && trueColorMapIsTarget(back_buf)) {
+            const PngImage* hdObj = hdTexturesGetArtRgba(art_get_name(object->fid), object->rotation, object->frame, frameWidth, frameHeight);
+            if (hdObj != NULL) {
+                hdTexturesBlitMapRgba(
+                    hdObj,
+                    objectRect.ulx - object->sx,
+                    objectRect.uly - object->sy,
+                    objectWidth,
+                    objectHeight,
+                    objectRect.ulx,
+                    objectRect.uly,
+                    light);
+            }
+        }
         break;
     }
 
