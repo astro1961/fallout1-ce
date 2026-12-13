@@ -430,6 +430,28 @@ void mouse_info()
         return;
     }
 
+    // If the active presentation crop narrowed (e.g. entering a 640x480 screen),
+    // immediately clamp the cursor inside the visible region.
+    {
+        Rect activeBounds;
+        screenGetActiveBounds(&activeBounds);
+        int curX = mouse_hotx + mouse_x;
+        int curY = mouse_hoty + mouse_y;
+        if (curX < activeBounds.ulx || curX > activeBounds.lrx
+            || curY < activeBounds.uly || curY > activeBounds.lry) {
+            Rect oldRect;
+            oldRect.ulx = mouse_x;
+            oldRect.uly = mouse_y;
+            oldRect.lrx = mouse_width + mouse_x - 1;
+            oldRect.lry = mouse_length + mouse_y - 1;
+            mouse_clip();
+            win_refresh_all(&oldRect);
+            mouse_show();
+            raw_x = mouse_x;
+            raw_y = mouse_y;
+        }
+    }
+
     Gesture gesture;
     if (touch_get_gesture(&gesture)) {
         static int prevx;
@@ -700,16 +722,19 @@ void mouse_set_position(int x, int y)
 // 0x4B52C0
 static void mouse_clip()
 {
-    if (mouse_hotx + mouse_x < scr_size.ulx) {
-        mouse_x = scr_size.ulx - mouse_hotx;
-    } else if (mouse_hotx + mouse_x > scr_size.lrx) {
-        mouse_x = scr_size.lrx - mouse_hotx;
+    Rect bounds;
+    screenGetActiveBounds(&bounds);
+
+    if (mouse_hotx + mouse_x < bounds.ulx) {
+        mouse_x = bounds.ulx - mouse_hotx;
+    } else if (mouse_hotx + mouse_x > bounds.lrx) {
+        mouse_x = bounds.lrx - mouse_hotx;
     }
 
-    if (mouse_hoty + mouse_y < scr_size.uly) {
-        mouse_y = scr_size.uly - mouse_hoty;
-    } else if (mouse_hoty + mouse_y > scr_size.lry) {
-        mouse_y = scr_size.lry - mouse_hoty;
+    if (mouse_hoty + mouse_y < bounds.uly) {
+        mouse_y = bounds.uly - mouse_hoty;
+    } else if (mouse_hoty + mouse_y > bounds.lry) {
+        mouse_y = bounds.lry - mouse_hoty;
     }
 }
 

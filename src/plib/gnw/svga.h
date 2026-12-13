@@ -45,21 +45,38 @@ void svgaComputePresentLayout(int srcW, int srcH, int outW, int outH, VideoScale
 
 void GNW95_SetPaletteEntries(unsigned char* a1, int a2, int a3);
 void GNW95_SetPalette(unsigned char* palette);
+void GNW95_SetPaletteEntriesRGB888(const unsigned char* rgb888, int start, int count);
+void GNW95_SetPaletteRGB888(const unsigned char* rgb888);
 void GNW95_ShowRect(unsigned char* src, unsigned int src_pitch, unsigned int a3, unsigned int src_x, unsigned int src_y, unsigned int src_width, unsigned int src_height, unsigned int dest_x, unsigned int dest_y);
 
 bool svga_init(VideoOptions* video_options);
 void svga_exit();
 int screenGetWidth();
 int screenGetHeight();
+void screenGetActiveBounds(Rect* outBounds);
 double screenGetMouseScale();
 void screenWindowToLogical(int windowX, int windowY, float* logicalX, float* logicalY);
 void screenToggleFullscreen();
+void screenPushPresentationCrop(int x, int y, int width, int height);
+void screenPopPresentationCrop();
 void screenSetPresentationCrop(int x, int y, int width, int height);
 void screenClearPresentationCrop();
 void screenMarkDirtyRect(int x, int y, int width, int height);
 void screenMarkFullDirty();
 void handleWindowSizeChanged();
 void renderPresent();
+
+class ScopedPresentationCrop {
+public:
+    ScopedPresentationCrop(int x, int y, int width, int height);
+    ~ScopedPresentationCrop();
+
+    ScopedPresentationCrop(const ScopedPresentationCrop&) = delete;
+    ScopedPresentationCrop& operator=(const ScopedPresentationCrop&) = delete;
+
+private:
+    bool _active;
+};
 
 } // namespace fallout
 

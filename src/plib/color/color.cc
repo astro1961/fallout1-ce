@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "plib/gnw/input.h"
 #include "plib/gnw/svga.h"
@@ -73,6 +74,7 @@ static unsigned char systemCmap[256 * 3];
 
 // 0x6735C0
 static unsigned char currentGammaTable[64];
+static unsigned char currentGammaTable8[64];
 
 // 0x673600
 static unsigned char* blendTable[256];
@@ -208,18 +210,35 @@ int Color2RGB(int a1)
     return (((v1 << 5) | v2) << 5) | v3;
 }
 
-// Performs animated palette transition.
+// Performs animated palette transition in smooth 24-bit TrueColor precision.
 //
 // 0x4BFEE0
 void fadeSystemPalette(unsigned char* oldPalette, unsigned char* newPalette, int steps)
 {
+    if (steps <= 0) {
+        setSystemPalette(newPalette);
+        SDL_PumpEvents();
+        renderPresent();
+        return;
+    }
+
+    unsigned char oldRgb[768];
+    unsigned char newRgb[768];
+    for (int index = 0; index < 768; index++) {
+        unsigned char oc = oldPalette[index] <= 63 ? oldPalette[index] : 63;
+        unsigned char nc = newPalette[index] <= 63 ? newPalette[index] : 63;
+        oldRgb[index] = currentGammaTable8[oc];
+        newRgb[index] = currentGammaTable8[nc];
+    }
+
     for (int step = 0; step < steps; step++) {
         sharedFpsLimiter.mark();
 
-        unsigned char palette[768];
-
+        unsigned char rgb888[768];
         for (int index = 0; index < 768; index++) {
-            palette[index] = oldPalette[index] - (oldPalette[index] - newPalette[index]) * step / steps;
+            int o = oldRgb[index];
+            int n = newRgb[index];
+            rgb888[index] = static_cast<unsigned char>(o + ((n - o) * step) / steps);
         }
 
         if (colorFadeBkFuncP != NULL) {
@@ -228,7 +247,7 @@ void fadeSystemPalette(unsigned char* oldPalette, unsigned char* newPalette, int
             }
         }
 
-        setSystemPalette(palette);
+        GNW95_SetPaletteRGB888(rgb888);
         SDL_PumpEvents();
         renderPresent();
         sharedFpsLimiter.throttle();
@@ -258,15 +277,15 @@ void setBlackSystemPalette()
 // 0x4BFFA4
 void setSystemPalette(unsigned char* palette)
 {
-    unsigned char newPalette[768];
+    unsigned char rgb888[768];
 
     for (int index = 0; index < 768; index++) {
         unsigned char c = palette[index] <= 63 ? palette[index] : 63;
-        newPalette[index] = currentGammaTable[c];
+        rgb888[index] = currentGammaTable8[c];
         systemCmap[index] = palette[index];
     }
 
-    GNW95_SetPalette(newPalette);
+    GNW95_SetPaletteRGB888(rgb888);
 }
 
 // 0x4BFFE0
@@ -282,7 +301,7 @@ void setSystemPaletteEntries(unsigned char* palette, int start, int end)
         return;
     }
 
-    unsigned char newPalette[768];
+    unsigned char rgb888[768];
 
     int length = end - start + 1;
     for (int index = 0; index < length; index++) {
@@ -290,16 +309,16 @@ void setSystemPaletteEntries(unsigned char* palette, int start, int end)
         unsigned char g = palette[index * 3 + 1];
         unsigned char b = palette[index * 3 + 2];
 
-        newPalette[index * 3] = currentGammaTable[r <= 63 ? r : 63];
-        newPalette[index * 3 + 1] = currentGammaTable[g <= 63 ? g : 63];
-        newPalette[index * 3 + 2] = currentGammaTable[b <= 63 ? b : 63];
+        rgb888[index * 3] = currentGammaTable8[r <= 63 ? r : 63];
+        rgb888[index * 3 + 1] = currentGammaTable8[g <= 63 ? g : 63];
+        rgb888[index * 3 + 2] = currentGammaTable8[b <= 63 ? b : 63];
 
         systemCmap[start * 3 + index * 3] = r;
         systemCmap[start * 3 + index * 3 + 1] = g;
         systemCmap[start * 3 + index * 3 + 2] = b;
     }
 
-    GNW95_SetPaletteEntries(newPalette, start, length);
+    GNW95_SetPaletteEntriesRGB888(rgb888, start, length);
 }
 
 // 0x4C00D8
@@ -675,8 +694,10 @@ void colorGamma(double value)
     currentGamma = value;
 
     for (int i = 0; i < 64; i++) {
-        double value = pow(i, currentGamma);
-        currentGammaTable[i] = (unsigned char)std::clamp(value, 0.0, 63.0);
+        double v6 = pow(static_cast<double>(i), currentGamma);
+        currentGammaTable[i] = static_cast<unsigned char>(std::clamp(v6, 0.0, 63.0));
+        double v8 = std::lround(std::clamp(v6 * (255.0 / 63.0), 0.0, 255.0));
+        currentGammaTable8[i] = static_cast<unsigned char>(v8);
     }
 
     setSystemPalette(systemCmap);

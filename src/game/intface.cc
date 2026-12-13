@@ -129,8 +129,6 @@ static bool intfaceEnabled = false;
 // 0x505514
 static bool intfaceHidden = false;
 
-static int interfaceBackdropWindow = -1;
-
 // 0x505518
 static int inventoryButton = -1;
 
@@ -401,27 +399,8 @@ int intface_init()
 
     insideInit = 1;
 
-    int screenWidth = screenGetWidth();
-    int interfaceBarWindowX = (screenWidth - INTERFACE_BAR_WIDTH) / 2;
+    int interfaceBarWindowX = (screenGetWidth() - INTERFACE_BAR_WIDTH) / 2;
     int interfaceBarWindowY = screenGetHeight() - INTERFACE_BAR_HEIGHT;
-
-    if (screenWidth > INTERFACE_BAR_WIDTH) {
-        interfaceBackdropWindow = win_add(0, interfaceBarWindowY, screenWidth, INTERFACE_BAR_HEIGHT, colorTable[0], WINDOW_HIDDEN);
-        if (interfaceBackdropWindow != -1) {
-            unsigned char* backdropBuf = win_get_buf(interfaceBackdropWindow);
-            if (backdropBuf != NULL) {
-                unsigned char topHighlight = colorTable[(7 << 10) | (7 << 5) | 5];
-                unsigned char topMid = colorTable[(5 << 10) | (5 << 5) | 4];
-                unsigned char bodyFill = colorTable[(3 << 10) | (3 << 5) | 2];
-                unsigned char bottomShadow = colorTable[0];
-
-                buf_fill(backdropBuf, screenWidth, INTERFACE_BAR_HEIGHT, screenWidth, bodyFill);
-                memset(backdropBuf, topHighlight, static_cast<size_t>(screenWidth));
-                memset(backdropBuf + screenWidth, topMid, static_cast<size_t>(screenWidth));
-                memset(backdropBuf + (INTERFACE_BAR_HEIGHT - 1) * screenWidth, bottomShadow, static_cast<size_t>(screenWidth));
-            }
-        }
-    }
 
     interfaceWindow = win_add(interfaceBarWindowX, interfaceBarWindowY, INTERFACE_BAR_WIDTH, INTERFACE_BAR_HEIGHT, colorTable[0], WINDOW_HIDDEN);
     if (interfaceWindow == -1) {
@@ -916,11 +895,6 @@ void intface_exit()
         }
     }
 
-    if (interfaceBackdropWindow != -1) {
-        win_delete(interfaceBackdropWindow);
-        interfaceBackdropWindow = -1;
-    }
-
     deconstruct_box_bar_win();
 }
 
@@ -977,9 +951,6 @@ int intface_load(DB_FILE* stream)
 
     refresh_box_bar_win();
 
-    if (interfaceBackdropWindow != -1 && !hidden) {
-        win_draw(interfaceBackdropWindow);
-    }
     win_draw(interfaceWindow);
 
     return 0;
@@ -1006,9 +977,6 @@ void intface_hide()
     if (interfaceWindow != -1) {
         if (!intfaceHidden) {
             win_hide(interfaceWindow);
-            if (interfaceBackdropWindow != -1) {
-                win_hide(interfaceBackdropWindow);
-            }
             intfaceHidden = 1;
         }
     }
@@ -1023,9 +991,6 @@ void intface_show()
             intface_update_items(false);
             intface_update_hit_points(false);
             intface_update_ac(false);
-            if (interfaceBackdropWindow != -1) {
-                win_show(interfaceBackdropWindow);
-            }
             win_show(interfaceWindow);
             intfaceHidden = false;
         }
@@ -1096,9 +1061,6 @@ void intface_redraw()
         intface_update_hit_points(false);
         intface_update_ac(false);
         refresh_box_bar_win();
-        if (interfaceBackdropWindow != -1 && !intfaceHidden) {
-            win_draw(interfaceBackdropWindow);
-        }
         win_draw(interfaceWindow);
     }
     refresh_box_bar_win();

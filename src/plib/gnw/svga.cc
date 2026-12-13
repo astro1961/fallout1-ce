@@ -43,8 +43,10 @@ static uint32_t gPaletteLut[256];
 static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
 static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
-static bool gCropEnabled = false;
-static SDL_Rect gCropRect = { 0, 0, 0, 0 };
+
+static constexpr int kMaxPresentationCropDepth = 8;
+static SDL_Rect gCropStack[kMaxPresentationCropDepth];
+static int gCropStackDepth = 0;
 
 static int gLastOutputWidth = 0;
 static int gLastOutputHeight = 0;
@@ -343,31 +345,86 @@ void screenMarkFullDirty()
     svgaDirtyRectMarkFull(&gDirtyRect, screenGetWidth(), screenGetHeight());
 }
 
-void screenSetPresentationCrop(int x, int y, int width, int height)
+void screenGetActiveBounds(Rect* outBounds)
 {
-    int scrW = screenGetWidth();
-    int scrH = screenGetHeight();
-    if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > scrW || y + height > scrH) {
-        gCropEnabled = false;
+    if (outBounds == NULL) {
         return;
     }
 
-    gCropRect.x = x;
-    gCropRect.y = y;
-    gCropRect.w = width;
-    gCropRect.h = height;
-    gCropEnabled = true;
+    if (gCropStackDepth > 0) {
+        const SDL_Rect& top = gCropStack[gCropStackDepth - 1];
+        outBounds->ulx = top.x;
+        outBounds->uly = top.y;
+        outBounds->lrx = top.x + top.w - 1;
+        outBounds->lry = top.y + top.h - 1;
+        return;
+    }
+
+    *outBounds = scr_size;
+}
+
+void screenPushPresentationCrop(int x, int y, int width, int height)
+{
+    int scrW = screenGetWidth();
+    int scrH = screenGetHeight();
+    if (gCropStackDepth >= kMaxPresentationCropDepth
+        || width <= 0 || height <= 0
+        || x < 0 || y < 0
+        || x + width > scrW || y + height > scrH) {
+        return;
+    }
+
+    gCropStack[gCropStackDepth].x = x;
+    gCropStack[gCropStackDepth].y = y;
+    gCropStack[gCropStackDepth].w = width;
+    gCropStack[gCropStackDepth].h = height;
+    gCropStackDepth++;
+}
+
+void screenPopPresentationCrop()
+{
+    if (gCropStackDepth > 0) {
+        gCropStackDepth--;
+    }
+}
+
+void screenSetPresentationCrop(int x, int y, int width, int height)
+{
+    gCropStackDepth = 0;
+    screenPushPresentationCrop(x, y, width, height);
 }
 
 void screenClearPresentationCrop()
 {
-    gCropEnabled = false;
+    gCropStackDepth = 0;
+}
+
+ScopedPresentationCrop::ScopedPresentationCrop(int x, int y, int width, int height)
+    : _active(false)
+{
+    int scrW = screenGetWidth();
+    int scrH = screenGetHeight();
+    if ((scrW > width || scrH > height)
+        && width > 0 && height > 0
+        && x >= 0 && y >= 0
+        && x + width <= scrW && y + height <= scrH
+        && gCropStackDepth < kMaxPresentationCropDepth) {
+        screenPushPresentationCrop(x, y, width, height);
+        _active = true;
+    }
+}
+
+ScopedPresentationCrop::~ScopedPresentationCrop()
+{
+    if (_active) {
+        screenPopPresentationCrop();
+    }
 }
 
 static void getActiveSourceRect(SDL_Rect* outRect)
 {
-    if (gCropEnabled && gCropRect.w > 0 && gCropRect.h > 0) {
-        *outRect = gCropRect;
+    if (gCropStackDepth > 0) {
+        *outRect = gCropStack[gCropStackDepth - 1];
         return;
     }
 
@@ -375,6 +432,43 @@ static void getActiveSourceRect(SDL_Rect* outRect)
     outRect->y = 0;
     outRect->w = screenGetWidth();
     outRect->h = screenGetHeight();
+}
+
+void GNW95_SetPaletteEntriesRGB888(const unsigned char* rgb888, int start, int count)
+{
+    if (rgb888 == NULL || count <= 0 || start < 0 || start >= 256) {
+        return;
+    }
+
+    if (start + count > 256) {
+        count = 256 - start;
+    }
+
+    for (int index = 0; index < count; index++) {
+        SDL_Color& c = gPaletteColors[start + index];
+        c.r = rgb888[index * 3];
+        c.g = rgb888[index * 3 + 1];
+        c.b = rgb888[index * 3 + 2];
+        c.a = 255;
+        if (gTexturePixelFormat != NULL) {
+            gPaletteLut[start + index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
+        }
+    }
+
+    if (gSdlSurface != NULL && gSdlSurface->format->palette != NULL) {
+        SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
+    }
+
+    screenMarkFullDirty();
+}
+
+void GNW95_SetPaletteRGB888(const unsigned char* rgb888)
+{
+    if (rgb888 == NULL) {
+        return;
+    }
+
+    GNW95_SetPaletteEntriesRGB888(rgb888, 0, 256);
 }
 
 // 0x4CB310
@@ -457,7 +551,7 @@ bool svga_init(VideoOptions* video_options)
 {
     gVsyncEnabled = video_options->vsync;
     gScaleFilter = video_options->scaleFilter;
-    gCropEnabled = false;
+    gCropStackDepth = 0;
     sharedFpsLimiter.setFps(video_options->fpsLimit > 0 ? static_cast<unsigned int>(video_options->fpsLimit) : 0);
 
     // Let SDL2 auto-select the best native GPU backend (OpenGL/Vulkan/Metal/D3D11)
@@ -585,7 +679,7 @@ void svga_exit()
         gSdlWindow = NULL;
     }
 
-    gCropEnabled = false;
+    gCropStackDepth = 0;
     svgaDirtyRectReset(&gDirtyRect);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }

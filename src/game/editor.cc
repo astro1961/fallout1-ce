@@ -642,6 +642,12 @@ int editor_design(bool isCreationMode)
         return -1;
     }
 
+    ScopedPresentationCrop editorCrop(
+        (screenGetWidth() - EDITOR_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - EDITOR_WINDOW_HEIGHT) / 2,
+        EDITOR_WINDOW_WIDTH,
+        EDITOR_WINDOW_HEIGHT);
+
     if (!glblmode) {
         if (UpdateLevel()) {
             stat_recalc_derived(obj_dude);

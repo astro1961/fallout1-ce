@@ -5129,6 +5129,17 @@ static int do_move_timer(int inventoryWindowType, Object* item, int max)
         sharedFpsLimiter.mark();
 
         int keyCode = get_input();
+        if (keyCode == -1 && (mouse_get_buttons() & MOUSE_EVENT_WHEEL) != 0) {
+            int wheelX = 0;
+            int wheelY = 0;
+            mouseGetWheel(&wheelX, &wheelY);
+            if (wheelY > 0) {
+                keyCode = 6000;
+            } else if (wheelY < 0) {
+                keyCode = 7000;
+            }
+        }
+
         if (keyCode == KEY_ESCAPE) {
             exit_move_timer_win(inventoryWindowType);
             return -1;
@@ -5181,6 +5192,9 @@ static int do_move_timer(int inventoryWindowType, Object* item, int max)
                 }
 
                 value = 10 * value % 1000 + number;
+                if (value > max) {
+                    value = max;
+                }
                 v5 = true;
 
                 draw_amount(value, inventoryWindowType);

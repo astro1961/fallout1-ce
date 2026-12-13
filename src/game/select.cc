@@ -203,6 +203,12 @@ int select_character()
         return 0;
     }
 
+    ScopedPresentationCrop selectCrop(
+        (screenGetWidth() - CS_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - CS_WINDOW_HEIGHT) / 2,
+        CS_WINDOW_WIDTH,
+        CS_WINDOW_HEIGHT);
+
     bool cursorWasHidden = mouse_hidden();
     if (cursorWasHidden) {
         mouse_show();

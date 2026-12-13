@@ -318,6 +318,12 @@ unsigned int main_menu_get_timeout()
 // 0x47341C
 int main_menu_loop()
 {
+    ScopedPresentationCrop menuCrop(
+        (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2,
+        MAIN_MENU_WINDOW_WIDTH,
+        MAIN_MENU_WINDOW_HEIGHT);
+
     in_main_menu = true;
 
     bool oldCursorIsHidden = mouse_hidden();

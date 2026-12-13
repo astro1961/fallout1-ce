@@ -9,6 +9,8 @@ namespace fallout {
 FpsLimiter sharedFpsLimiter(60);
 void GNW95_SetPalette(unsigned char*) {}
 void GNW95_SetPaletteEntries(unsigned char*, int, int) {}
+void GNW95_SetPaletteRGB888(const unsigned char*) {}
+void GNW95_SetPaletteEntriesRGB888(const unsigned char*, int, int) {}
 void renderPresent() {}
 } // namespace fallout
 

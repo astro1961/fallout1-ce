@@ -464,6 +464,11 @@ int SaveGame(int mode)
     ShowSlotList(0);
     DrawInfoBox(slot_cursor);
     win_draw(lsgwin);
+    ScopedPresentationCrop saveCrop(
+        (screenGetWidth() - LS_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - LS_WINDOW_HEIGHT) / 2,
+        LS_WINDOW_WIDTH,
+        LS_WINDOW_HEIGHT);
     renderPresent();
 
     dbleclkcntr = 24;
@@ -970,6 +975,11 @@ int LoadGame(int mode)
     ShowSlotList(2);
     DrawInfoBox(slot_cursor);
     win_draw(lsgwin);
+    ScopedPresentationCrop loadCrop(
+        (screenGetWidth() - LS_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - LS_WINDOW_HEIGHT) / 2,
+        LS_WINDOW_WIDTH,
+        LS_WINDOW_HEIGHT);
     dbleclkcntr = 24;
 
     int rc = -1;

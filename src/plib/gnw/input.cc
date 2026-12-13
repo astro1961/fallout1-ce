@@ -1132,12 +1132,15 @@ static void syncAndCaptureMouse(int windowX, int windowY, bool requireSafeMargin
     float logicalY = static_cast<float>(windowY);
     screenWindowToLogical(windowX, windowY, &logicalX, &logicalY);
 
+    Rect bounds;
+    screenGetActiveBounds(&bounds);
+
     int targetX = static_cast<int>(logicalX);
     int targetY = static_cast<int>(logicalY);
-    if (targetX < scr_size.ulx) targetX = scr_size.ulx;
-    if (targetX > scr_size.lrx) targetX = scr_size.lrx;
-    if (targetY < scr_size.uly) targetY = scr_size.uly;
-    if (targetY > scr_size.lry) targetY = scr_size.lry;
+    if (targetX < bounds.ulx) targetX = bounds.ulx;
+    if (targetX > bounds.lrx) targetX = bounds.lrx;
+    if (targetY < bounds.uly) targetY = bounds.uly;
+    if (targetY > bounds.lry) targetY = bounds.lry;
 
     bool wasVisible = !mouse_hidden();
     if (wasVisible) {

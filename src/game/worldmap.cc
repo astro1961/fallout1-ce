@@ -938,6 +938,12 @@ int load_world_map(DB_FILE* stream)
 // 0x4AA360
 int world_map(WorldMapContext ctx)
 {
+    ScopedPresentationCrop worldMapCrop(
+        (screenGetWidth() - WM_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - WM_WINDOW_HEIGHT) / 2,
+        WM_WINDOW_WIDTH,
+        WM_WINDOW_HEIGHT);
+
     const char* title;
     const char* text;
     const char* body[1];
@@ -3293,6 +3299,12 @@ WorldMapContext town_map(WorldMapContext ctx)
         }
         wwin_flag = 1;
     }
+
+    ScopedPresentationCrop townMapCrop(
+        (screenGetWidth() - WM_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - WM_WINDOW_HEIGHT) / 2,
+        WM_WINDOW_WIDTH,
+        WM_WINDOW_HEIGHT);
 
     if (tbutntgl) {
         for (index = 0; index < TOWN_COUNT; index++) {

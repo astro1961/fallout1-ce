@@ -536,6 +536,12 @@ int pipboy(int intent)
         return -1;
     }
 
+    ScopedPresentationCrop pipboyCrop(
+        (screenGetWidth() - PIPBOY_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - PIPBOY_WINDOW_HEIGHT) / 2,
+        PIPBOY_WINDOW_WIDTH,
+        PIPBOY_WINDOW_HEIGHT);
+
     mouseGetPositionInWindow(pip_win, &old_mouse_x, &old_mouse_y);
     wait_time = get_time();
 

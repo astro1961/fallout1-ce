@@ -252,6 +252,7 @@ static int gdBarterMod = 0;
 
 // 0x50502C
 static int dialogueBackWindow = -1;
+static bool gDialogBackCropPushed = false;
 
 // 0x505030
 static int dialogueWindow = -1;
@@ -2250,6 +2251,12 @@ static int gdialog_review()
     int top_line = 0;
     gdialog_review_display(win, top_line);
 
+    ScopedPresentationCrop reviewCrop(
+        (screenGetWidth() - GAME_DIALOG_REVIEW_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - GAME_DIALOG_REVIEW_WINDOW_HEIGHT) / 2,
+        GAME_DIALOG_REVIEW_WINDOW_WIDTH,
+        GAME_DIALOG_REVIEW_WINDOW_HEIGHT);
+
     while (true) {
         sharedFpsLimiter.mark();
 
@@ -3153,6 +3160,10 @@ static int talk_to_create_background_window()
         WINDOW_DONT_MOVE_TOP);
 
     if (dialogueBackWindow != -1) {
+        if (!gDialogBackCropPushed && (screenGetWidth() > GAME_DIALOG_WINDOW_WIDTH || screenGetHeight() > GAME_DIALOG_WINDOW_HEIGHT)) {
+            screenPushPresentationCrop(backgroundWindowX, backgroundWindowY, GAME_DIALOG_WINDOW_WIDTH, GAME_DIALOG_WINDOW_HEIGHT);
+            gDialogBackCropPushed = true;
+        }
         return 0;
     }
 
@@ -3240,6 +3251,11 @@ static void talk_to_destroy_head_window()
     if (dialogueBackWindow != -1) {
         win_delete(dialogueBackWindow);
         dialogueBackWindow = -1;
+    }
+
+    if (gDialogBackCropPushed) {
+        screenPopPresentationCrop();
+        gDialogBackCropPushed = false;
     }
 
     for (int index = 0; index < 8; index++) {

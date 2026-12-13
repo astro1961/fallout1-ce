@@ -213,6 +213,35 @@ static void testSharpPresentLayout()
     assert(layout.usePrescale && layout.prescaleFactor == 2);
 }
 
+static void testCropStack()
+{
+    scr_size = { 0, 0, 799, 499 };
+    screenClearPresentationCrop();
+
+    Rect bounds;
+    screenGetActiveBounds(&bounds);
+    assert(bounds.ulx == 0 && bounds.uly == 0 && bounds.lrx == 799 && bounds.lry == 499);
+
+    {
+        ScopedPresentationCrop outer(80, 10, 640, 480);
+        screenGetActiveBounds(&bounds);
+        assert(bounds.ulx == 80 && bounds.uly == 10 && bounds.lrx == 719 && bounds.lry == 489);
+
+        {
+            // Nested crop (e.g. Dialog -> Review) pushes cleanly and restores outer on exit.
+            ScopedPresentationCrop inner(80, 10, 640, 480);
+            screenGetActiveBounds(&bounds);
+            assert(bounds.ulx == 80 && bounds.uly == 10 && bounds.lrx == 719 && bounds.lry == 489);
+        }
+
+        screenGetActiveBounds(&bounds);
+        assert(bounds.ulx == 80 && bounds.uly == 10 && bounds.lrx == 719 && bounds.lry == 489);
+    }
+
+    screenGetActiveBounds(&bounds);
+    assert(bounds.ulx == 0 && bounds.uly == 0 && bounds.lrx == 799 && bounds.lry == 499);
+}
+
 int main()
 {
     testDirtyRectTracking();
@@ -221,5 +250,6 @@ int main()
     testVgaDacExpansion();
     testResolutionAndAutoScale();
     testSharpPresentLayout();
+    testCropStack();
     return 0;
 }
