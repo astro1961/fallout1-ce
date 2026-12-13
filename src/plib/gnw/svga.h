@@ -1,6 +1,8 @@
 #ifndef FALLOUT_PLIB_GNW_SVGA_H_
 #define FALLOUT_PLIB_GNW_SVGA_H_
 
+#include <stdint.h>
+
 #include <SDL.h>
 
 #include "fps_limiter.h"
@@ -9,6 +11,14 @@
 
 namespace fallout {
 
+typedef struct SvgaDirtyRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool dirty = false;
+} SvgaDirtyRect;
+
 extern Rect scr_size;
 extern ScreenBlitFunc* scr_blit;
 
@@ -16,8 +26,12 @@ extern SDL_Window* gSdlWindow;
 extern SDL_Surface* gSdlSurface;
 extern SDL_Renderer* gSdlRenderer;
 extern SDL_Texture* gSdlTexture;
-extern SDL_Surface* gSdlTextureSurface;
 extern FpsLimiter sharedFpsLimiter;
+
+void svgaDirtyRectReset(SvgaDirtyRect* state);
+void svgaDirtyRectAdd(SvgaDirtyRect* state, int x, int y, int w, int h, int maxW, int maxH);
+void svgaDirtyRectMarkFull(SvgaDirtyRect* state, int maxW, int maxH);
+void svgaBlitIndexedTo32(const unsigned char* src, int srcPitch, int srcX, int srcY, int width, int height, const uint32_t* paletteLut, unsigned char* dst, int dstPitch);
 
 void GNW95_SetPaletteEntries(unsigned char* a1, int a2, int a3);
 void GNW95_SetPalette(unsigned char* palette);
@@ -28,6 +42,8 @@ void svga_exit();
 int screenGetWidth();
 int screenGetHeight();
 double screenGetMouseScale();
+void screenMarkDirtyRect(int x, int y, int width, int height);
+void screenMarkFullDirty();
 void handleWindowSizeChanged();
 void renderPresent();
 

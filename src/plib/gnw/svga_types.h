@@ -15,10 +15,13 @@ typedef void(ScreenTransBlitFunc)(unsigned char* srcBuf, unsigned int srcW, unsi
 typedef void(ScreenBlitFunc)(unsigned char* srcBuf, unsigned int srcW, unsigned int srcH, unsigned int subX, unsigned int subY, unsigned int subW, unsigned int subH, unsigned int dstX, unsigned int dstY);
 
 typedef struct VideoOptions {
-    int width;
-    int height;
-    bool fullscreen;
-    int scale;
+    int width = 640;
+    int height = 480;
+    bool fullscreen = true;
+    int scale = 1;
+    bool vsync = true;
+    int fpsLimit = 60;
+    char renderer[32] = "";
 } VideoOptions;
 
 } // namespace fallout

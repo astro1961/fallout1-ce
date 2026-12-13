@@ -178,6 +178,21 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
                     video_options.height /= video_options.scale;
                 }
             }
+
+            bool vsync;
+            if (configGetBool(&resolutionConfig, "MAIN", "VSYNC", &vsync)) {
+                video_options.vsync = vsync;
+            }
+
+            int fpsLimit;
+            if (config_get_value(&resolutionConfig, "MAIN", "FPS_LIMIT", &fpsLimit) && fpsLimit >= 0) {
+                video_options.fpsLimit = fpsLimit;
+            }
+
+            char* rendererName = NULL;
+            if (config_get_string(&resolutionConfig, "MAIN", "RENDERER", &rendererName) && rendererName != NULL) {
+                snprintf(video_options.renderer, sizeof(video_options.renderer), "%s", rendererName);
+            }
         }
         config_exit(&resolutionConfig);
     }
