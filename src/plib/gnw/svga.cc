@@ -22,6 +22,9 @@ SDL_Renderer* gSdlRenderer = NULL;
 SDL_Texture* gSdlTexture = NULL;
 SDL_Surface* gSdlTextureSurface = NULL;
 
+static int gLastOutputWidth = 0;
+static int gLastOutputHeight = 0;
+
 // TODO: Remove once migration to update-render cycle is completed.
 FpsLimiter sharedFpsLimiter;
 
@@ -124,6 +127,8 @@ bool svga_init(VideoOptions* video_options)
 
         SDL_DestroyWindow(gSdlWindow);
         gSdlWindow = NULL;
+
+        return false;
     }
 
     SDL_Color colors[256];
@@ -144,6 +149,10 @@ bool svga_init(VideoOptions* video_options)
     mouse_blit_trans = NULL;
     scr_blit = GNW95_ShowRect;
     mouse_blit = GNW95_ShowRect;
+
+    // Pump initial compositor events (e.g. Wayland configure / HiDPI scale) and present an initial frame.
+    SDL_PumpEvents();
+    renderPresent();
 
     return true;
 }
@@ -220,6 +229,8 @@ static bool createRenderer(int width, int height)
         return false;
     }
 
+    SDL_GetRendererOutputSize(gSdlRenderer, &gLastOutputWidth, &gLastOutputHeight);
+
     return true;
 }
 
@@ -244,11 +255,30 @@ static void destroyRenderer()
 void handleWindowSizeChanged()
 {
     destroyRenderer();
-    createRenderer(screenGetWidth(), screenGetHeight());
+    if (createRenderer(screenGetWidth(), screenGetHeight())) {
+        if (gSdlSurface != NULL && gSdlTextureSurface != NULL) {
+            SDL_BlitSurface(gSdlSurface, NULL, gSdlTextureSurface, NULL);
+        }
+    }
 }
 
 void renderPresent()
 {
+    if (gSdlRenderer == NULL || gSdlTexture == NULL || gSdlTextureSurface == NULL) {
+        return;
+    }
+
+    int outW = 0;
+    int outH = 0;
+    if (SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH) == 0
+        && outW > 0 && outH > 0
+        && (outW != gLastOutputWidth || outH != gLastOutputHeight)) {
+        handleWindowSizeChanged();
+        if (gSdlRenderer == NULL || gSdlTexture == NULL || gSdlTextureSurface == NULL) {
+            return;
+        }
+    }
+
     SDL_UpdateTexture(gSdlTexture, NULL, gSdlTextureSurface->pixels, gSdlTextureSurface->pitch);
     SDL_RenderClear(gSdlRenderer);
     SDL_RenderCopy(gSdlRenderer, gSdlTexture, NULL, NULL);

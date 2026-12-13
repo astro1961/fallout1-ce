@@ -15,6 +15,8 @@ static int gMouseWheelDeltaX = 0;
 static int gMouseWheelDeltaY = 0;
 static Uint32 gTrackedButtonMask = 0;
 static std::deque<Uint32> gQueuedButtonStates;
+static bool gMouseCaptureManaged = false;
+static bool gMouseCaptured = false;
 
 // 0x4E0400
 bool dxinput_init()
@@ -43,7 +45,7 @@ err:
 // 0x4E0478
 void dxinput_exit()
 {
-    resetMouseButtons();
+    dxinput_mouse_exit();
     SDL_QuitSubSystem(SDL_INIT_EVENTS);
 }
 
@@ -63,6 +65,28 @@ bool dxinput_unacquire_mouse()
 bool dxinput_get_mouse_state(MouseData* mouseState)
 {
     SDL_PumpEvents();
+
+    if (gMouseCaptureManaged && !gMouseCaptured) {
+        // Pointer is outside the focused game window: discard stray relative deltas so
+        // the Wayland/desktop cursor can move freely into the window without trapping.
+        SDL_GetRelativeMouseState(NULL, NULL);
+        mouseState->x = 0;
+        mouseState->y = 0;
+        if (!gQueuedButtonStates.empty()) {
+            Uint32 buttons = gQueuedButtonStates.front();
+            gQueuedButtonStates.pop_front();
+            mouseState->buttons[0] = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
+            mouseState->buttons[1] = (buttons & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0;
+        } else {
+            mouseState->buttons[0] = 0;
+            mouseState->buttons[1] = 0;
+        }
+        mouseState->wheelX = 0;
+        mouseState->wheelY = 0;
+        gMouseWheelDeltaX = 0;
+        gMouseWheelDeltaY = 0;
+        return true;
+    }
 
     Uint32 buttons = SDL_GetRelativeMouseState(&(mouseState->x), &(mouseState->y));
     if (!gQueuedButtonStates.empty()) {
@@ -114,12 +138,28 @@ bool dxinput_mouse_init()
 #ifdef SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE
     SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "1");
 #endif
-    return SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
+    gMouseCaptureManaged = true;
+    gMouseCaptured = false;
+
+    // Only engage relative mouse mode immediately if the cursor is already inside the focused
+    // window. On Wayland, locking relative mode while the pointer is outside traps/blocks
+    // the cursor at the window border and drops clicks until the pointer enters cleanly.
+    SDL_Window* mouseWin = SDL_GetMouseFocus();
+    SDL_Window* kbWin = SDL_GetKeyboardFocus();
+    if (mouseWin != NULL && mouseWin == kbWin) {
+        dxinput_set_mouse_captured(true);
+    } else {
+        SDL_SetRelativeMouseMode(SDL_FALSE);
+    }
+    return true;
 }
 
 // 0x4E078C
 void dxinput_mouse_exit()
 {
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+    gMouseCaptured = false;
+    gMouseCaptureManaged = false;
     resetMouseButtons();
 }
 
@@ -140,6 +180,34 @@ void resetMouseButtons()
     gQueuedButtonStates.clear();
     gMouseWheelDeltaX = 0;
     gMouseWheelDeltaY = 0;
+}
+
+void dxinput_set_mouse_captured(bool captured)
+{
+    if (!gMouseCaptureManaged) {
+        return;
+    }
+
+    if (captured == gMouseCaptured) {
+        return;
+    }
+
+    if (captured) {
+        if (SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
+            gMouseCaptured = true;
+            // Discard any accumulated delta from before capture started.
+            SDL_GetRelativeMouseState(NULL, NULL);
+        }
+    } else {
+        SDL_SetRelativeMouseMode(SDL_FALSE);
+        gMouseCaptured = false;
+        resetMouseButtons();
+    }
+}
+
+bool dxinput_is_mouse_captured()
+{
+    return !gMouseCaptureManaged || gMouseCaptured;
 }
 
 void handleMouseEvent(SDL_Event* event)

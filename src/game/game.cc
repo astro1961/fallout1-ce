@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <SDL.h>
+
 #include "game/actions.h"
 #include "game/anim.h"
 #include "game/automap.h"
@@ -186,6 +188,7 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
     if (!game_in_mapper) {
         game_splash_screen();
     }
+    SDL_PumpEvents();
 
     FMInit();
     text_add_manager(&alias_mgr);
@@ -215,6 +218,7 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
     if (gsound_init() != 0) {
         debug_printf("Sound initialization failed.\n");
     }
+    SDL_PumpEvents();
 
     debug_printf(">gsound_init\t");
 
@@ -239,6 +243,7 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
         debug_printf("Failed on iso_init\n");
         return -1;
     }
+    SDL_PumpEvents();
 
     debug_printf(">iso_init\t");
 
@@ -253,6 +258,7 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
         debug_printf("Failed on proto_init\n");
         return -1;
     }
+    SDL_PumpEvents();
 
     debug_printf(">proto_init\t");
 

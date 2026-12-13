@@ -30,6 +30,8 @@ bool dxinput_read_keyboard_buffer(KeyboardData* keyboardData);
 
 void handleMouseEvent(SDL_Event* event);
 void resetMouseButtons();
+void dxinput_set_mouse_captured(bool captured);
+bool dxinput_is_mouse_captured();
 
 } // namespace fallout
 

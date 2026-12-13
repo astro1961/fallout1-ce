@@ -229,12 +229,14 @@ void fadeSystemPalette(unsigned char* oldPalette, unsigned char* newPalette, int
         }
 
         setSystemPalette(palette);
+        SDL_PumpEvents();
         renderPresent();
         sharedFpsLimiter.throttle();
     }
 
     sharedFpsLimiter.mark();
     setSystemPalette(newPalette);
+    SDL_PumpEvents();
     renderPresent();
     sharedFpsLimiter.throttle();
 }

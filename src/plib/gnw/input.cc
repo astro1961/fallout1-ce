@@ -1078,6 +1078,29 @@ void GNW95_input_exit()
 {
 }
 
+static void syncAndCaptureMouse(int windowX, int windowY)
+{
+    if (!GNW95_isActive || gSdlWindow == NULL || dxinput_is_mouse_captured()) {
+        return;
+    }
+
+    float logicalX = static_cast<float>(windowX);
+    float logicalY = static_cast<float>(windowY);
+    if (gSdlRenderer != NULL) {
+        SDL_RenderWindowToLogical(gSdlRenderer, windowX, windowY, &logicalX, &logicalY);
+    }
+
+    int targetX = static_cast<int>(logicalX);
+    int targetY = static_cast<int>(logicalY);
+    if (targetX < scr_size.ulx) targetX = scr_size.ulx;
+    if (targetX > scr_size.lrx) targetX = scr_size.lrx;
+    if (targetY < scr_size.uly) targetY = scr_size.uly;
+    if (targetY > scr_size.lry) targetY = scr_size.lry;
+
+    mouse_set_position(targetX, targetY);
+    dxinput_set_mouse_captured(true);
+}
+
 // 0x4B4538
 void GNW95_process_message()
 {
@@ -1090,7 +1113,19 @@ void GNW95_process_message()
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_MOUSEMOTION:
+            if (!dxinput_is_mouse_captured() && GNW95_isActive && gSdlWindow != NULL
+                && (SDL_GetWindowFlags(gSdlWindow) & SDL_WINDOW_MOUSE_FOCUS) != 0) {
+                syncAndCaptureMouse(e.motion.x, e.motion.y);
+            }
+            handleMouseEvent(&e);
+            break;
         case SDL_MOUSEBUTTONDOWN:
+            if (!dxinput_is_mouse_captured() && e.button.which != SDL_TOUCH_MOUSEID) {
+                GNW95_isActive = true;
+                syncAndCaptureMouse(e.button.x, e.button.y);
+            }
+            handleMouseEvent(&e);
+            break;
         case SDL_MOUSEBUTTONUP:
         case SDL_MOUSEWHEEL:
             handleMouseEvent(&e);
@@ -1121,13 +1156,28 @@ void GNW95_process_message()
                 handleWindowSizeChanged();
                 win_refresh_all(&scr_size);
                 break;
+            case SDL_WINDOWEVENT_ENTER:
+                if (GNW95_isActive && gSdlWindow != NULL
+                    && (SDL_GetWindowFlags(gSdlWindow) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+                    int wx = 0;
+                    int wy = 0;
+                    SDL_GetMouseState(&wx, &wy);
+                    syncAndCaptureMouse(wx, wy);
+                }
+                break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 GNW95_isActive = true;
                 win_refresh_all(&scr_size);
                 audioEngineResume();
+                if (gSdlWindow != NULL && (SDL_GetWindowFlags(gSdlWindow) & SDL_WINDOW_MOUSE_FOCUS) != 0) {
+                    int wx = 0;
+                    int wy = 0;
+                    SDL_GetMouseState(&wx, &wy);
+                    syncAndCaptureMouse(wx, wy);
+                }
                 break;
             case SDL_WINDOWEVENT_FOCUS_LOST:
-                resetMouseButtons();
+                dxinput_set_mouse_captured(false);
                 GNW95_isActive = false;
                 audioEnginePause();
                 break;
