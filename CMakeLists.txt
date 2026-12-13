@@ -450,4 +450,13 @@ if(BUILD_TESTING)
     target_include_directories(text_wrap_test PRIVATE src ${SDL2_INCLUDE_DIRS})
     target_link_libraries(text_wrap_test PRIVATE fpattern::fpattern ${SDL2_LIBRARIES})
     add_test(NAME text_wrap COMMAND text_wrap_test)
+
+    add_executable(cache_modern_test tests/cache_modern_test.cc src/game/cache.cc src/game/heap.cc src/plib/gnw/memory.cc)
+    target_include_directories(cache_modern_test PRIVATE src)
+    add_test(NAME cache_modern COMMAND cache_modern_test)
+
+    add_executable(video_modern_test tests/video_modern_test.cc src/plib/gnw/svga.cc src/fps_limiter.cc)
+    target_include_directories(video_modern_test PRIVATE src ${SDL2_INCLUDE_DIRS})
+    target_link_libraries(video_modern_test PRIVATE ${SDL2_LIBRARIES})
+    add_test(NAME video_modern COMMAND video_modern_test)
 endif()
