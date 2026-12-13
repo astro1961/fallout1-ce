@@ -33,6 +33,7 @@ void register_screendump(int new_screendump_key, ScreenDumpFunc* new_screendump_
 unsigned int get_time();
 void pause_for_tocks(unsigned int ms);
 void block_for_tocks(unsigned int ms);
+void wait_until_elapsed(unsigned int start, unsigned int delay);
 unsigned int elapsed_time(unsigned int a1);
 unsigned int elapsed_tocks(unsigned int a1, unsigned int a2);
 unsigned int get_bk_time();

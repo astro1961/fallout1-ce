@@ -394,6 +394,9 @@ static void pause_game()
         int win = pause_win_func();
 
         while (get_input() != KEY_ESCAPE) {
+            sharedFpsLimiter.mark();
+            renderPresent();
+            sharedFpsLimiter.throttle();
         }
 
         game_paused = false;
@@ -645,6 +648,8 @@ void pause_for_tocks(unsigned int delay)
     unsigned int diff = elapsed_tocks(end, start);
     while (diff < delay) {
         process_bk();
+        SDL_PumpEvents();
+        SDL_Delay(1);
 
         end = get_time();
 
@@ -653,15 +658,28 @@ void pause_for_tocks(unsigned int delay)
     }
 }
 
+void wait_until_elapsed(unsigned int start, unsigned int delay)
+{
+    for (;;) {
+        unsigned int elapsed = elapsed_time(start);
+        if (elapsed >= delay) {
+            break;
+        }
+
+        unsigned int remaining = delay - elapsed;
+        if (remaining > 16) {
+            SDL_PumpEvents();
+            SDL_Delay(16);
+        } else {
+            SDL_Delay(1);
+        }
+    }
+}
+
 // 0x4B3C00
 void block_for_tocks(unsigned int ms)
 {
-    unsigned int start = SDL_GetTicks();
-    unsigned int diff;
-    do {
-        // NOTE: Uninline
-        diff = elapsed_time(start);
-    } while (diff < ms);
+    wait_until_elapsed(SDL_GetTicks(), ms);
 }
 
 // 0x4B3C28
