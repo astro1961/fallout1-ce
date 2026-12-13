@@ -1,5 +1,6 @@
 #include "plib/gnw/memory.h"
 
+#include <cstddef>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,8 +18,9 @@ namespace fallout {
 // A special value that denotes an ending of a memory block data.
 #define MEMORY_BLOCK_FOOTER_GUARD 0xBEEFCAFEu
 
-// A header of a memory block.
-typedef struct MemoryBlockHeader {
+// A header of a memory block. Aligned to max_align_t so returned user pointers
+// satisfy SIMD/platform maximum alignment requirements.
+typedef struct alignas(std::max_align_t) MemoryBlockHeader {
     // Size of the memory block including header and footer.
     size_t size;
 
@@ -33,7 +35,7 @@ typedef struct MemoryBlockFooter {
 } MemoryBlockFooter;
 
 static constexpr size_t kBlockOverhead = sizeof(MemoryBlockHeader) + sizeof(MemoryBlockFooter);
-static constexpr size_t kBlockAlignment = alignof(MemoryBlockFooter);
+static constexpr size_t kBlockAlignment = alignof(std::max_align_t);
 
 static bool calc_block_size(size_t requestedSize, size_t* outBlockSize)
 {

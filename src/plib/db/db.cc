@@ -2029,6 +2029,9 @@ static int db_init_database(DB_DATABASE* database, const char* datafile, const c
         return -1;
     }
 
+    // Use a larger 64 KiB stdio buffer for 400+ MiB .dat archives to cut read() syscalls.
+    setvbuf(database->stream, NULL, _IOFBF, 64 * 1024);
+
     if (assoc_init(&(database->root), 0, sizeof(*database->entries), NULL) != 0) {
         fclose(database->stream);
         internal_free(database->datafile);

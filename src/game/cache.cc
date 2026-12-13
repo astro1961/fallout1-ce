@@ -124,7 +124,7 @@ bool cache_lock(Cache* cache, int key, void** data, CacheEntry** cacheEntryPtr)
             return false;
         }
 
-        lock_sound_ticker %= 4;
+        lock_sound_ticker = (lock_sound_ticker + 1) % 4;
         if (lock_sound_ticker == 0) {
             soundUpdate();
         }
@@ -277,7 +277,7 @@ int cache_create_list(Cache* cache, unsigned int a2, int** tagsPtr, int* tagsLen
 
     switch (a2) {
     case CACHE_LIST_REQUEST_TYPE_ALL_ITEMS:
-        *tagsPtr = (int*)mem_malloc(sizeof(*tagsPtr) * cache->entriesLength);
+        *tagsPtr = (int*)mem_malloc(sizeof(**tagsPtr) * cache->entriesLength);
         if (*tagsPtr == NULL) {
             return 0;
         }
@@ -296,7 +296,7 @@ int cache_create_list(Cache* cache, unsigned int a2, int** tagsPtr, int* tagsLen
             }
         }
 
-        *tagsPtr = (int*)mem_malloc(sizeof(*tagsPtr) * (*tagsLengthPtr));
+        *tagsPtr = (int*)mem_malloc(sizeof(**tagsPtr) * (*tagsLengthPtr));
         if (*tagsPtr == NULL) {
             return 0;
         }
@@ -318,7 +318,7 @@ int cache_create_list(Cache* cache, unsigned int a2, int** tagsPtr, int* tagsLen
             }
         }
 
-        *tagsPtr = (int*)mem_malloc(sizeof(*tagsPtr) * (*tagsLengthPtr));
+        *tagsPtr = (int*)mem_malloc(sizeof(**tagsPtr) * (*tagsLengthPtr));
         if (*tagsPtr == NULL) {
             return 0;
         }
@@ -489,33 +489,25 @@ static int cache_find(Cache* cache, int key, int* indexPtr)
         return 3;
     }
 
-    int r = length - 1;
     int l = 0;
-    int mid;
-    int cmp;
+    int r = length - 1;
 
-    do {
-        mid = (l + r) / 2;
-
-        cmp = key - cache->entries[mid]->key;
-        if (cmp == 0) {
+    while (l <= r) {
+        int mid = l + (r - l) / 2;
+        int midKey = cache->entries[mid]->key;
+        if (key == midKey) {
             *indexPtr = mid;
             return 2;
         }
 
-        if (cmp > 0) {
-            l = l + 1;
+        if (key > midKey) {
+            l = mid + 1;
         } else {
-            r = r - 1;
+            r = mid - 1;
         }
-    } while (r >= l);
-
-    if (cmp < 0) {
-        *indexPtr = mid;
-    } else {
-        *indexPtr = mid + 1;
     }
 
+    *indexPtr = l;
     return 3;
 }
 

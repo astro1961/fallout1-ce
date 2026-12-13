@@ -225,13 +225,17 @@ int gsound_init()
     initAudiof(gsound_compressed_query);
     initAudio(gsound_compressed_query);
 
-    int cacheSize;
+    int cacheSize = 16384;
     config_get_value(&game_config, GAME_CONFIG_SOUND_KEY, GAME_CONFIG_CACHE_SIZE_KEY, &cacheSize);
     if (cacheSize >= 0x40000) {
         debug_printf("\n!!! Config file needs adustment.  Please remove the ");
         debug_printf("cache_size line and run fallout again.  This will reset ");
         debug_printf("cache_size to the new default, which is expressed in K.\n");
         return -1;
+    }
+
+    if (cacheSize < 16384) {
+        cacheSize = 16384;
     }
 
     if (sfxc_init(cacheSize << 10, sound_sfx_path) != 0) {

@@ -85,9 +85,16 @@ int art_init()
     DB_DATABASE* old_db_handle = NULL;
     bool critter_db_selected = false;
 
-    int cacheSize;
+    int cacheSize = 64;
     if (!config_get_value(&game_config, GAME_CONFIG_SYSTEM_KEY, GAME_CONFIG_ART_CACHE_SIZE_KEY, &cacheSize)) {
-        cacheSize = 8;
+        cacheSize = 64;
+    }
+
+    // Modern RAM floor (64 MiB) and safe cap (512 MiB, avoiding 32-bit int overflow in Heap).
+    if (cacheSize < 64) {
+        cacheSize = 64;
+    } else if (cacheSize > 512) {
+        cacheSize = 512;
     }
 
     if (!cache_init(&art_cache, art_data_size, art_data_load, art_data_free, cacheSize << 20)) {
