@@ -242,10 +242,11 @@ int FMtext_char_width(char c)
         return 0;
     }
 
-    if (c == ' ') {
+    unsigned char ch = static_cast<unsigned char>(c);
+    if (ch == ' ') {
         width = gCurrentFont->wordSpacing;
     } else {
-        width = gCurrentFont->glyphs[c].width;
+        width = gCurrentFont->glyphs[ch].width;
     }
 
     return width;
@@ -359,7 +360,8 @@ void FMtext_to_buf(unsigned char* buf, const char* string, int length, int pitch
             for (int x = 0; x < glyph->width; x++) {
                 unsigned char byte = *glyphDataPtr++;
 
-                *ptr++ = palette[(byte << 8) + *ptr];
+                *ptr = palette[(byte << 8) + *ptr];
+                ptr++;
             }
 
             ptr += pitch - glyph->width;

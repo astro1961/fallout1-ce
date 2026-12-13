@@ -34,10 +34,11 @@ int word_wrap(const char* string, int width, short* breakpoints, short* breakpoi
     const char* prevSpaceOrHyphen = NULL;
     const char* pch = string;
     while (*pch != '\0') {
-        accum += gap + text_char_width(*pch & 0xFF);
+        unsigned char uch = static_cast<unsigned char>(*pch);
+        accum += gap + text_char_width(static_cast<char>(uch));
         if (accum <= width) {
-            // NOTE: quests.txt #807 uses extended ascii.
-            if (isspace(*pch & 0xFF) || *pch == '-') {
+            // Use explicit ASCII whitespace so CP866 0xA0 (Cyrillic 'а') is never treated as space.
+            if (uch == ' ' || uch == '\t' || uch == '\r' || uch == '\n' || uch == '-') {
                 prevSpaceOrHyphen = pch;
             }
         } else {
@@ -47,16 +48,21 @@ int word_wrap(const char* string, int width, short* breakpoints, short* breakpoi
 
             if (prevSpaceOrHyphen != NULL) {
                 // Word wrap.
-                breakpoints[*breakpointsLengthPtr] = prevSpaceOrHyphen - string + 1;
+                breakpoints[*breakpointsLengthPtr] = static_cast<short>(prevSpaceOrHyphen - string + 1);
                 *breakpointsLengthPtr += 1;
 
                 pch = prevSpaceOrHyphen;
             } else {
-                // Character wrap.
-                breakpoints[*breakpointsLengthPtr] = pch - string;
-                *breakpointsLengthPtr += 1;
-
-                pch--;
+                // Character wrap: ensure forward progress of at least 1 character.
+                short lineStart = breakpoints[*breakpointsLengthPtr - 1];
+                if (pch - string <= lineStart) {
+                    breakpoints[*breakpointsLengthPtr] = static_cast<short>(pch - string + 1);
+                    *breakpointsLengthPtr += 1;
+                } else {
+                    breakpoints[*breakpointsLengthPtr] = static_cast<short>(pch - string);
+                    *breakpointsLengthPtr += 1;
+                    pch--;
+                }
             }
 
             prevSpaceOrHyphen = NULL;
@@ -69,7 +75,7 @@ int word_wrap(const char* string, int width, short* breakpoints, short* breakpoi
         return -1;
     }
 
-    breakpoints[*breakpointsLengthPtr] = pch - string + 1;
+    breakpoints[*breakpointsLengthPtr] = static_cast<short>(pch - string);
     *breakpointsLengthPtr += 1;
 
     return 0;

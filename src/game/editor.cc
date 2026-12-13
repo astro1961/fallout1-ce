@@ -4560,7 +4560,7 @@ static int DrawCard(int graphicId, const char* name, const char* attributes, cha
     int descriptionFontLineHeight = text_height();
 
     if (word_wrap(description, v9 + 136, beginnings, &beginningsCount) != 0) {
-        // TODO: Leaking graphic handle.
+        art_ptr_unlock(graphicHandle);
         return -1;
     }
 
@@ -4570,7 +4570,7 @@ static int DrawCard(int graphicId, const char* name, const char* attributes, cha
         short ending = beginnings[i + 1];
         char c = description[ending];
         description[ending] = '\0';
-        text_to_buf(win_buf + 640 * y + 348, description + beginning, 640, 640, colorTable[0]);
+        text_to_buf(win_buf + 640 * y + 348, description + beginning, 640 - 348, 640, colorTable[0]);
         description[ending] = c;
         y += descriptionFontLineHeight;
     }
@@ -6115,7 +6115,7 @@ static int DrawCard2(int frmId, const char* name, const char* rank, char* descri
     short beginnings[WORD_WRAP_MAX_COUNT];
     short count;
     if (word_wrap(description, 133 + extraDescriptionWidth, beginnings, &count) != 0) {
-        // FIXME: Leaks handle.
+        art_ptr_unlock(handle);
         return -1;
     }
 
@@ -6126,7 +6126,7 @@ static int DrawCard2(int frmId, const char* name, const char* rank, char* descri
         char ch = *ending;
         *ending = '\0';
 
-        text_to_buf(pwin_buf + PERK_WINDOW_WIDTH * y + 280, beginning, PERK_WINDOW_WIDTH, PERK_WINDOW_WIDTH, colorTable[0]);
+        text_to_buf(pwin_buf + PERK_WINDOW_WIDTH * y + 280, beginning, PERK_WINDOW_WIDTH - 280, PERK_WINDOW_WIDTH, colorTable[0]);
 
         *ending = ch;
 
