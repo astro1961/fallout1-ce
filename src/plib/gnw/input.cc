@@ -1078,9 +1078,35 @@ void GNW95_input_exit()
 {
 }
 
-static void syncAndCaptureMouse(int windowX, int windowY)
+static bool isPointerInsideCaptureSafeArea(int windowX, int windowY)
+{
+    if (gSdlWindow == NULL) {
+        return false;
+    }
+
+    int winW = 0;
+    int winH = 0;
+    SDL_GetWindowSize(gSdlWindow, &winW, &winH);
+    if (winW <= 0 || winH <= 0) {
+        return false;
+    }
+
+    // Keep a margin away from window edges so Wayland/Hyprland resize borders never
+    // trap pointer lock or intercept clicks when the cursor enters from outside.
+    constexpr int kBorderMargin = 32;
+    int marginX = (winW > kBorderMargin * 3) ? kBorderMargin : 0;
+    int marginY = (winH > kBorderMargin * 3) ? kBorderMargin : 0;
+    return windowX >= marginX && windowX < winW - marginX
+        && windowY >= marginY && windowY < winH - marginY;
+}
+
+static void syncAndCaptureMouse(int windowX, int windowY, bool requireSafeMargin)
 {
     if (!GNW95_isActive || gSdlWindow == NULL || dxinput_is_mouse_captured()) {
+        return;
+    }
+
+    if (requireSafeMargin && !isPointerInsideCaptureSafeArea(windowX, windowY)) {
         return;
     }
 
@@ -1097,7 +1123,14 @@ static void syncAndCaptureMouse(int windowX, int windowY)
     if (targetY < scr_size.uly) targetY = scr_size.uly;
     if (targetY > scr_size.lry) targetY = scr_size.lry;
 
+    bool wasVisible = !mouse_hidden();
+    if (wasVisible) {
+        mouse_hide();
+    }
     mouse_set_position(targetX, targetY);
+    if (wasVisible) {
+        mouse_show();
+    }
     dxinput_set_mouse_captured(true);
 }
 
@@ -1115,14 +1148,14 @@ void GNW95_process_message()
         case SDL_MOUSEMOTION:
             if (!dxinput_is_mouse_captured() && GNW95_isActive && gSdlWindow != NULL
                 && (SDL_GetWindowFlags(gSdlWindow) & SDL_WINDOW_MOUSE_FOCUS) != 0) {
-                syncAndCaptureMouse(e.motion.x, e.motion.y);
+                syncAndCaptureMouse(e.motion.x, e.motion.y, true);
             }
             handleMouseEvent(&e);
             break;
         case SDL_MOUSEBUTTONDOWN:
             if (!dxinput_is_mouse_captured() && e.button.which != SDL_TOUCH_MOUSEID) {
                 GNW95_isActive = true;
-                syncAndCaptureMouse(e.button.x, e.button.y);
+                syncAndCaptureMouse(e.button.x, e.button.y, false);
             }
             handleMouseEvent(&e);
             break;
@@ -1162,7 +1195,7 @@ void GNW95_process_message()
                     int wx = 0;
                     int wy = 0;
                     SDL_GetMouseState(&wx, &wy);
-                    syncAndCaptureMouse(wx, wy);
+                    syncAndCaptureMouse(wx, wy, true);
                 }
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
@@ -1173,7 +1206,7 @@ void GNW95_process_message()
                     int wx = 0;
                     int wy = 0;
                     SDL_GetMouseState(&wx, &wy);
-                    syncAndCaptureMouse(wx, wy);
+                    syncAndCaptureMouse(wx, wy, true);
                 }
                 break;
             case SDL_WINDOWEVENT_FOCUS_LOST:

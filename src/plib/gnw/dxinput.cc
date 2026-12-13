@@ -141,13 +141,26 @@ bool dxinput_mouse_init()
     gMouseCaptureManaged = true;
     gMouseCaptured = false;
 
-    // Only engage relative mouse mode immediately if the cursor is already inside the focused
-    // window. On Wayland, locking relative mode while the pointer is outside traps/blocks
-    // the cursor at the window border and drops clicks until the pointer enters cleanly.
+    // Only engage relative mouse mode immediately if the cursor is already well inside
+    // the focused window (away from Wayland/Hyprland resize borders). Otherwise keep
+    // relative mode off until the pointer moves cleanly into the client interior.
     SDL_Window* mouseWin = SDL_GetMouseFocus();
     SDL_Window* kbWin = SDL_GetKeyboardFocus();
     if (mouseWin != NULL && mouseWin == kbWin) {
-        dxinput_set_mouse_captured(true);
+        int winW = 0;
+        int winH = 0;
+        int mx = 0;
+        int my = 0;
+        SDL_GetWindowSize(mouseWin, &winW, &winH);
+        SDL_GetMouseState(&mx, &my);
+        constexpr int kBorderMargin = 32;
+        int marginX = (winW > kBorderMargin * 3) ? kBorderMargin : 0;
+        int marginY = (winH > kBorderMargin * 3) ? kBorderMargin : 0;
+        if (mx >= marginX && mx < winW - marginX && my >= marginY && my < winH - marginY) {
+            dxinput_set_mouse_captured(true);
+        } else {
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+        }
     } else {
         SDL_SetRelativeMouseMode(SDL_FALSE);
     }
