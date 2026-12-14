@@ -267,6 +267,32 @@ float hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+vec3 applyCrt(vec3 col, float scanY, float fwY, float strength) {
+    if (uCrt <= 0.5) {
+        return col;
+    }
+    // Analytically band-limited scanlines: integrates -cos(2*pi*y) across the
+    // physical pixel footprint fwY so non-integer scales (e.g. 3.2x at 2560x1600)
+    // have zero moire/beat banding while centering phosphor beams on texel rows.
+    float piFw = 3.14159265 * clamp(fwY, 1e-4, 1.0);
+    float aa = clamp(sin(piFw) / piFw, 0.0, 1.0);
+    float wave = -cos(scanY * 6.2831853) * aa;
+
+    // Beam bloom: brighter phosphor spots widen, keeping highlights and text luminous.
+    float lum = luma(col);
+    float depth = strength * (1.0 - 0.42 * lum);
+    float scan = (1.0 + 0.35 * depth) + depth * wave;
+
+    // Subtle Trinitron-style aperture-grille subpixel tint (+/-2.2%) at native pixels.
+    float sub = mod(floor(gl_FragCoord.x), 3.0);
+    vec3 grille = (sub < 0.5)
+        ? vec3(1.022, 0.989, 0.989)
+        : ((sub < 1.5) ? vec3(0.989, 1.022, 0.989) : vec3(0.989, 0.989, 1.022));
+    grille = mix(vec3(1.0), grille, aa);
+
+    return clamp(col * scan * grille, 0.0, 1.0);
+}
+
 vec3 sampleBackdrop(vec2 logicalUv) {
     vec2 bUv = (uBackdropReplace > 0.5)
         ? vUv
@@ -277,15 +303,16 @@ vec3 sampleBackdrop(vec2 logicalUv) {
 
 void main() {
     vec2 logicalUv = uSrcUvRect.xy + vUv * uSrcUvRect.zw;
+    vec2 texelPos = logicalUv * uLogicalSize;
+    vec2 texelFw = max(fwidth(texelPos), vec2(1e-4));
 
     if (uHasBackdrop > 0.5 && uBackdropReplace > 0.5) {
-        vec3 bg = sampleBackdrop(logicalUv);
+        vec3 bg = applyCrt(sampleBackdrop(logicalUv), texelPos.y, texelFw.y, 0.095);
         float d = (hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy + 17.3) - 1.0) / 255.0;
         FragColor = vec4(clamp(bg + d, 0.0, 1.0), 1.0);
         return;
     }
 
-    vec2 texelPos = logicalUv * uLogicalSize;
     vec2 baseCell = floor(texelPos);
     vec2 f = texelPos - (baseCell + 0.5);
     vec2 invSize = 1.0 / uLogicalSize;
@@ -295,7 +322,7 @@ void main() {
 
     // Punched alpha -> native high-res HD UI backdrop (e.g. mainmenu.png).
     if (center.a < 0.25 && uHasBackdrop > 0.5) {
-        vec3 bg = sampleBackdrop(logicalUv);
+        vec3 bg = applyCrt(sampleBackdrop(logicalUv), texelPos.y, texelFw.y, 0.095);
         FragColor = vec4(bg, 1.0);
         return;
     }
@@ -307,7 +334,7 @@ void main() {
             // Subtle sharp-bilinear anti-aliasing strictly between adjacent UI pixels.
             vec2 stepDir = sign(f);
             vec2 af = abs(f);
-            vec2 fw = max(fwidth(texelPos), vec2(0.05));
+            vec2 fw = max(texelFw, vec2(0.05));
             vec2 w = clamp((af - (0.5 - 0.5 * fw)) / fw, 0.0, 0.5);
             vec4 nx = texture(uSceneTex, centerUv + vec2(stepDir.x * invSize.x, 0.0));
             vec4 ny = texture(uSceneTex, centerUv + vec2(0.0, stepDir.y * invSize.y));
@@ -318,6 +345,7 @@ void main() {
                 col = mix(col, ny.rgb, w.y);
             }
         }
+        col = applyCrt(col, texelPos.y, texelFw.y, 0.085);
         FragColor = vec4(col, 1.0);
         return;
     }
@@ -401,11 +429,8 @@ void main() {
         upscaled *= clamp(vig, 0.72, 1.0);
     }
 
-    // Optional subtle retro CRT scanline warmth.
-    if (uCrt > 0.5) {
-        float scan = 0.94 + 0.06 * sin(logicalUv.y * uLogicalSize.y * 6.2831853);
-        upscaled *= scan;
-    }
+    // Optional band-limited retro CRT scanline + subtle aperture grille warmth.
+    upscaled = applyCrt(upscaled, texelPos.y, texelFw.y, 0.13);
 
     // Triangular-PDF sub-LSB dither eliminates 8-bit panel banding in dark caves.
     float dither = (hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy + 19.7) - 1.0) / 255.0;

@@ -1,8 +1,61 @@
 # Fallout Community Edition
 
-Fallout Community Edition is a fully working re-implementation of Fallout, with the same original gameplay, engine bugfixes, and some quality of life improvements, that works (mostly) hassle-free on multiple platforms.
+> **Modification Notice (Sustainable Use License 1.0):** This repository is a modified, non-commercial fork of [alexbatalov/fallout1-ce](https://github.com/alexbatalov/fallout1-ce). All original licensing and copyright notices remain intact in [LICENSE.md](LICENSE.md). No copyrighted Fallout game data or assets are included — you must supply your own legally owned copy of Fallout.
+
+Fallout Community Edition is a fully working re-implementation of Fallout, with the same original gameplay, engine bugfixes, and modern quality-of-life, rendering, and performance improvements across desktop and mobile platforms.
 
 There is also [Fallout 2 Community Edition](https://github.com/alexbatalov/fallout2-ce).
+
+## Fork Changes & Fixes (vs. Upstream)
+
+### Graphics, Lighting & GPU Shaders
+- **Zero-dependency OpenGL 3.3 Core GPU shader backend** (`GPU_SHADERS=1`) loaded dynamically via `SDL_GL_GetProcAddress` (no GLEW/GLAD/libGL link dependency) with transparent automatic fallback to `SDL_Renderer`:
+  - Native display-resolution edge-directed sub-pixel upscaling + clamped **AMD FidelityFX CAS** sharpening (auto-faded in smooth shadows to prevent banding).
+  - Pixel-class alpha isolation keeping UI, text, outlines, and cursors razor-sharp with zero bleed from map pixels.
+  - **4-pass separable GPU Gaussian Bloom** for emissive lights (fire, monitors, plasma, alarms), fade-aware via `uFadeScale`.
+  - Subtle **ACES Filmic tone mapping** (`FILMIC_TONEMAP=1`), atmospheric map vignette (`VIGNETTE=1`), and triangular-PDF sub-LSB dithering to eliminate 8-bit panel banding in dark caves.
+  - Optional **band-limited CRT scanlines + subtle aperture grille** (`CRT_EFFECT=1`), analytically anti-aliased across non-integer display scales (zero moiré) with beam bloom and cohesive map/UI/menu shading.
+  - Native 2K/4K GPU HD backdrop compositing with LRU texture caching.
+- **32-bit TrueColor map lighting & atmospheric effects**:
+  - TrueColor per-pixel map lighting (`TRUECOLOR_LIGHTING=1`) with 24-bit fades, smooth gamma, and fixed-point floor lighting.
+  - Per-tile **colored dynamic lighting** (`COLORED_LIGHTING=1`) for fires, lamps, energy sources, and terminals, tuned to complement Fallout's warm palette.
+  - **Soft contact shadows** under characters and objects (`CONTACT_SHADOWS=1`).
+  - CPU **emissive bloom** (`EMISSIVE_BLOOM=1`) and **2× edge-aware CAS detail enhancer** (`DETAIL_ENHANCE=1`) when running on the `SDL_Renderer` fallback.
+- **HD texture & backdrop overrides (`HD_TEXTURES=1`)**:
+  - Cross-platform 32-bit PNG override loader (`DATA/hd/...`) for tiles, walls, scenery, items, and UI backdrops, preserving live animated/emissive palette indices.
+  - Included optional local generator tool [`tools/hd_texture_pipeline.py`](tools/hd_texture_pipeline.py) to synthesize HD PNG overrides directly from your own legally owned `master.dat` / `critter.dat`.
+- **High-resolution display & UI presentation**:
+  - Automatic HiDPI scale detection (`SCALE_FACTOR=auto`), borderless fullscreen toggle (`Alt+Enter`), sharp-bilinear filtering (`SCALE_FILTER=sharp`), wide HUD support, smooth movie scaling, and 8-bit VGA DAC palette precision.
+  - Proper 4:3 presentation crop for classic `640×480` screens (main menu, splash, Pip-Boy, dialogues, load/save) alongside full-bleed map rendering, eliminating UI stretching and size jumps during transitions.
+
+### Performance, Memory & Power Efficiency
+- **CPU & Frame Pacing**: High-resolution `FpsLimiter`, removal of busy-spin loops, VSync + limiter conflict fix, and optional CMake LTO (`-DENABLE_LTO=ON`).
+- **Memory & Archive I/O**: `O(log N)` sorted `cache_find`, expanded cache floors (64 MB / 16 MB), `max_align_t` allocator alignment, and 64 KB buffered DAT / LZSS decoding.
+- **Fast Loading & Map Transitions**: Wall-clock `fadeSystemPalette`, removal of the 60-frame startup benchmark delay, and rate-limited wait-cursor VSync refreshes during map/DAT I/O (~100× faster area transitions).
+- **Idle GPU & Battery Savings**:
+  - Differential palette dirty-rect updates eliminating the 30 Hz full-screen redraw storm caused by animated palette indices.
+  - Zero-GPU idle present skip (`SDL_WaitEventTimeout`) when the screen is unchanged or unfocused, with instant wakeup on input.
+  - Persistent sleeping worker pool for CPU 2× enhancement (zero per-frame thread churn).
+
+### Audio
+- Expanded software mixer to **32 simultaneous channels** and **48 kHz** native output.
+- Fixed audio engine streaming edge cases and SFX cache handling.
+
+### Quality of Life & Input
+- **Mouse wheel scrolling** in Pip-Boy, dialogue review, and message log.
+- **Loot highlight**: hold `Left Shift` to highlight ground items.
+- Normalized mouse sensitivity across logical/HiDPI resolutions and fixed button buffering / drag behavior.
+- Fixed **Wayland** mouse capture and HiDPI splash scaling when the pointer starts outside the game window during startup.
+
+### Engine Bugfixes & Verification
+- Fixed `.INT` script `staticStrings` layout bug that broke NPC dialogue and object/enemy interactions.
+- Fixed script interpreter bounds checking, timers, `doEvents` environment corruption, UB, and `intlib`/`intextra` bugs.
+- Fixed barter custom quantity confirmation button clamping when transferring specific item/ammo counts.
+- Fixed Cyrillic / non-ASCII text width calculation, word-wrapping layout overflow, and sequence-point UB.
+- Fixed 3D interface cursor visibility (hex, arrow, crosshair, menu, grid) under TrueColor rendering.
+- Fixed startup splash screen TrueColor fade palette and 4:3 crop persistence across menu/movie transitions.
+- Fixed x64 UB across object, tile, art, combat, editor, memory allocator, pointer registry, and MVE video decoding (unaligned loads, error exits, color tables).
+- Added 15 automated CTest unit & regression suites (`memory`, `pointer_registry`, `platform_compat`, `db`, `audio_engine`, `sound`, `color`, `movie`, `input`, `interpreter`, `game_compat`, `text_wrap`, `cache_modern`, `video_modern`, `truecolor_hd`) verified under AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Installation
 
@@ -86,19 +139,45 @@ The main configuration file is `fallout.cfg`. There are several important settin
 
 The `sound` folder (with `music` folder inside) might be located either in `data` folder, or be in the Fallout folder. Update `music_path1` setting to match your hierarchy, usually it's `data/sound/music/` or `sound/music/`. Make sure it match your path exactly (so it might be `SOUND/MUSIC/` if you've installed Fallout from CD). Music files themselves (with `ACM` extension) should be all uppercased, regardless of `sound` and `music` folders.
 
-The second configuration file is `f1_res.ini`. Use it to change game window size and enable/disable fullscreen mode.
+The second configuration file is `f1_res.ini`. Use it to configure display scaling, GPU shaders, TrueColor lighting, and visual options:
 
 ```ini
 [MAIN]
-SCR_WIDTH=1280
-SCR_HEIGHT=720
-WINDOWED=1
+WINDOWED=0
+SCR_WIDTH=0            ; 0 = automatic logical width based on display & SCALE_FACTOR
+SCR_HEIGHT=0           ; 0 = automatic logical height based on display & SCALE_FACTOR
+SCALE_FACTOR=auto      ; auto, 1, 2, 3...
+SCALE_FILTER=sharp     ; sharp, linear, nearest, integer
+VSYNC=1
+TRUECOLOR_LIGHTING=1   ; 32-bit TrueColor map lighting, smooth gamma & 24-bit fades
+COLORED_LIGHTING=1     ; Colored dynamic lights (fires, lamps, terminals, energy)
+CONTACT_SHADOWS=1      ; Soft contact shadows under characters and scenery
+EMISSIVE_BLOOM=1       ; Multi-pass GPU bloom (or CPU bloom in SDL_Renderer fallback)
+GPU_SHADERS=1          ; OpenGL 3.3 Core shaders (automatic fallback to SDL_Renderer)
+FILMIC_TONEMAP=1       ; Subtle ACES filmic tone mapping
+VIGNETTE=1             ; Subtle atmospheric map vignette
+CRT_EFFECT=0           ; 1 = band-limited CRT scanlines + subtle aperture grille
+HD_TEXTURES=1          ; Load optional 32-bit PNG overrides from DATA/hd/
+DETAIL_ENHANCE=1       ; CPU 2x edge-aware CAS enhancer (used when GPU_SHADERS=0)
+SHARPEN_STRENGTH=72    ; AMD FidelityFX CAS sharpening strength (0..100)
 ```
 
 Recommendations:
-- **Desktops**: Use any size you see fit.
+- **Desktops**: Leave `SCR_WIDTH=0`, `SCR_HEIGHT=0`, and `SCALE_FACTOR=auto` for automatic HiDPI scaling, or set an explicit logical resolution (e.g. `1280x720`). Press `Alt+Enter` to toggle borderless fullscreen.
 - **Tablets**: Set these values to logical resolution of your device, for example iPad Pro 11 is 1668x2388 (pixels), but it's logical resolution is 834x1194 (points).
 - **Mobile phones**: Set height to 480, calculate width according to your device screen (aspect) ratio, for example Samsung S21 is 20:9 device, so the width should be 480 * 20 / 9 = 1067.
+
+### Building from Source
+
+```console
+$ cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=ON
+$ cmake --build build -j
+$ ctest --test-dir build --output-on-failure
+```
+
+### Optional Local HD Texture Generation
+
+This repository does **not** ship original or derived Fallout artwork. If you want optional 32-bit PNG overrides in `DATA/hd/`, you can generate them locally from your own legally owned `master.dat` / `critter.dat` using [`tools/hd_texture_pipeline.py`](tools/hd_texture_pipeline.py).
 
 In time this stuff will receive in-game interface, right now you have to do it manually.
 
