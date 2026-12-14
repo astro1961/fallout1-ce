@@ -33,6 +33,10 @@ typedef struct VideoOptions {
     bool coloredLighting = true;
     bool contactShadows = true;
     bool emissiveBloom = true;
+    bool gpuShaders = true;
+    bool filmicToneMap = true;
+    bool vignette = true;
+    bool crtEffect = false;
     bool hdTextures = true;
     bool detailEnhance = true;
     int sharpenStrength = 72;

@@ -15,6 +15,14 @@ static bool gTrueColorEnabled = true;
 static bool gColoredLightingEnabled = true;
 static bool gContactShadowsEnabled = true;
 static bool gEmissiveBloomEnabled = true;
+static bool gGpuBloomActive = false;
+
+// Half-resolution RGB24 emissive map populated before obj_render_post_roof when GPU bloom is active.
+static std::vector<unsigned char> gMapEmissiveHalfRgb;
+static int gMapEmissiveHalfW = 0;
+static int gMapEmissiveHalfH = 0;
+static bool gMapEmissiveDirty = false;
+static bool gMapEmissiveHasPixels = false;
 
 // Active per-channel light tint (8.8 fixed point; 256 = neutral).
 static int gLightTintR = 256;
@@ -93,6 +101,19 @@ void trueColorSetEmissiveBloomEnabled(bool enabled)
 bool trueColorIsEmissiveBloomEnabled()
 {
     return gEmissiveBloomEnabled;
+}
+
+void trueColorSetGpuBloomActive(bool active)
+{
+    gGpuBloomActive = active;
+    if (active) {
+        gMapEmissiveDirty = true;
+    }
+}
+
+bool trueColorIsGpuBloomActive()
+{
+    return gGpuBloomActive;
 }
 
 void trueColorSetLightTint(int tintR, int tintG, int tintB)
@@ -483,6 +504,11 @@ bool trueColorMapInit(const unsigned char* sourceBuf, int width, int height)
     gMapSourceBuf = sourceBuf;
     gMapWidth = width;
     gMapHeight = height;
+    gMapEmissiveHalfW = std::max(1, (width + 1) / 2);
+    gMapEmissiveHalfH = std::max(1, (height + 1) / 2);
+    gMapEmissiveHalfRgb.assign(static_cast<size_t>(gMapEmissiveHalfW) * static_cast<size_t>(gMapEmissiveHalfH) * 3u, 0);
+    gMapEmissiveDirty = true;
+    gMapEmissiveHasPixels = false;
     return true;
 }
 
@@ -495,6 +521,11 @@ void trueColorMapExit()
     gMapSourceBuf = NULL;
     gMapWidth = 0;
     gMapHeight = 0;
+    gMapEmissiveHalfRgb.clear();
+    gMapEmissiveHalfW = 0;
+    gMapEmissiveHalfH = 0;
+    gMapEmissiveDirty = false;
+    gMapEmissiveHasPixels = false;
 }
 
 bool trueColorMapIsTarget(const unsigned char* destBuf)
@@ -641,6 +672,40 @@ void trueColorMapScroll(int screenDx, int screenDy)
                 static_cast<size_t>(copyWidth) * sizeof(uint32_t));
         }
     }
+
+    if (gGpuBloomActive && gMapEmissiveHasPixels && !gMapEmissiveHalfRgb.empty()) {
+        int hdx = screenDx / 2;
+        int hdy = screenDy / 2;
+        int copyW = gMapEmissiveHalfW - (hdx > 0 ? hdx : -hdx);
+        int copyH = gMapEmissiveHalfH - (hdy > 0 ? hdy : -hdy);
+        if (copyW <= 0 || copyH <= 0) {
+            memset(gMapEmissiveHalfRgb.data(), 0, gMapEmissiveHalfRgb.size());
+            gMapEmissiveHasPixels = false;
+        } else {
+            int srcX0 = hdx > 0 ? hdx : 0;
+            int dstX0 = hdx < 0 ? -hdx : 0;
+            size_t rowBytes = static_cast<size_t>(copyW) * 3u;
+            int stride = gMapEmissiveHalfW * 3;
+            if (hdy < 0) {
+                int sy = -hdy;
+                for (int y = copyH - 1; y >= 0; --y) {
+                    memmove(
+                        gMapEmissiveHalfRgb.data() + (y + sy) * stride + dstX0 * 3,
+                        gMapEmissiveHalfRgb.data() + y * stride + srcX0 * 3,
+                        rowBytes);
+                }
+            } else {
+                int sy = hdy;
+                for (int y = 0; y < copyH; ++y) {
+                    memmove(
+                        gMapEmissiveHalfRgb.data() + y * stride + dstX0 * 3,
+                        gMapEmissiveHalfRgb.data() + (y + sy) * stride + srcX0 * 3,
+                        rowBytes);
+                }
+            }
+        }
+        gMapEmissiveDirty = true;
+    }
 }
 
 void trueColorMapDrawContactShadow(
@@ -740,6 +805,82 @@ void trueColorMapApplyEmissiveBloom(
     int x1 = std::min(gMapWidth, x + width);
     int y1 = std::min(gMapHeight, y + height);
     if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    // Fast GPU-bloom capture path: populate half-resolution emissive buffer and let the
+    // OpenGL multi-pass Gaussian blur shader handle bloom at native display resolution.
+    if (gGpuBloomActive && !gMapEmissiveHalfRgb.empty()) {
+        int hx0 = x0 >> 1;
+        int hy0 = y0 >> 1;
+        int hx1 = std::min(gMapEmissiveHalfW, (x1 + 1) >> 1);
+        int hy1 = std::min(gMapEmissiveHalfH, (y1 + 1) >> 1);
+        bool anyInRect = false;
+
+        for (int hy = hy0; hy < hy1; ++hy) {
+            int py0 = hy << 1;
+            int py1 = std::min(gMapHeight, py0 + 2);
+            unsigned char* outRow = gMapEmissiveHalfRgb.data() + static_cast<size_t>(hy) * static_cast<size_t>(gMapEmissiveHalfW) * 3u;
+            for (int hx = hx0; hx < hx1; ++hx) {
+                int px0 = hx << 1;
+                int px1 = std::min(gMapWidth, px0 + 2);
+                int sumR = 0;
+                int sumG = 0;
+                int sumB = 0;
+                int count = 0;
+                for (int py = py0; py < py1; ++py) {
+                    const unsigned char* row = indexedBuf + py * indexedPitch;
+                    for (int px = px0; px < px1; ++px) {
+                        unsigned char idx = row[px];
+                        if (idx >= 229 && isEmissivePaletteIndex(idx)) {
+                            int base = static_cast<int>(idx) * 3;
+                            int sr = static_cast<int>(palRgb[base]);
+                            int sg = static_cast<int>(palRgb[base + 1]);
+                            int sb = static_cast<int>(palRgb[base + 2]);
+                            if (idx >= 233 && idx <= 237) {
+                                int avg = (sr + sg + sb) / 3;
+                                sr = (sr + avg * 2) / 3;
+                                sg = (sg + avg * 2) / 3;
+                                sb = (sb + avg * 2) / 3;
+                            }
+                            sumR += sr;
+                            sumG += sg;
+                            sumB += sb;
+                            ++count;
+                        }
+                    }
+                }
+                int dst = hx * 3;
+                if (count > 0) {
+                    anyInRect = true;
+                    // Boost sparse 1-2 px flames slightly so small torches produce a clean GPU glow.
+                    int div = std::max(2, count);
+                    outRow[dst] = static_cast<unsigned char>(std::min(255, (sumR + div / 2) / div));
+                    outRow[dst + 1] = static_cast<unsigned char>(std::min(255, (sumG + div / 2) / div));
+                    outRow[dst + 2] = static_cast<unsigned char>(std::min(255, (sumB + div / 2) / div));
+                } else {
+                    outRow[dst] = 0;
+                    outRow[dst + 1] = 0;
+                    outRow[dst + 2] = 0;
+                }
+            }
+        }
+
+        if (anyInRect) {
+            gMapEmissiveHasPixels = true;
+            gMapEmissiveDirty = true;
+        } else if (gMapEmissiveHasPixels) {
+            // Check if clearing this rect removed the last emissive pixel on screen.
+            gMapEmissiveDirty = true;
+            bool anyLeft = false;
+            for (size_t i = 0; i < gMapEmissiveHalfRgb.size(); ++i) {
+                if (gMapEmissiveHalfRgb[i] != 0) {
+                    anyLeft = true;
+                    break;
+                }
+            }
+            gMapEmissiveHasPixels = anyLeft;
+        }
         return;
     }
 
@@ -952,6 +1093,75 @@ void trueColorMapApplyEmissiveBloom(
             unsigned int outG = std::min(255u, ((tc >> 8) & 0xFFu) + static_cast<unsigned int>(glowG));
             unsigned int outB = std::min(255u, (tc & 0xFFu) + static_cast<unsigned int>(glowB));
             dstRow[px] = 0xFF000000u | (outR << 16) | (outG << 8) | outB;
+        }
+    }
+}
+
+bool trueColorMapConsumeEmissiveHalf(
+    const unsigned char** outRgb24,
+    int* outWidth,
+    int* outHeight,
+    bool* outHasPixels)
+{
+    if (!gMapEmissiveDirty || gMapEmissiveHalfRgb.empty()) {
+        if (outHasPixels != NULL) {
+            *outHasPixels = gMapEmissiveHasPixels;
+        }
+        return false;
+    }
+
+    gMapEmissiveDirty = false;
+    if (outRgb24 != NULL) *outRgb24 = gMapEmissiveHalfRgb.data();
+    if (outWidth != NULL) *outWidth = gMapEmissiveHalfW;
+    if (outHeight != NULL) *outHeight = gMapEmissiveHalfH;
+    if (outHasPixels != NULL) *outHasPixels = gMapEmissiveHasPixels;
+    return true;
+}
+
+void trueColorPackSceneRectRGBA8(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const unsigned char* activePaletteRgb,
+    const TrueColorFadeTransform* fade,
+    uint32_t* dstRgba,
+    int dstStridePixels)
+{
+    if (indexedSrc == NULL || activePaletteRgb == NULL || dstRgba == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+
+    const bool useFade = (fade != NULL && !fade->isIdentity);
+
+    for (int y = 0; y < height; ++y) {
+        const unsigned char* idxRow = indexedSrc + (srcY + y) * indexedPitch + srcX;
+        const uint32_t* tcRow = (tcSrc != NULL) ? (tcSrc + (srcY + y) * tcPitch + srcX) : NULL;
+        uint32_t* dstRow = dstRgba + y * dstStridePixels;
+
+        for (int x = 0; x < width; ++x) {
+            uint32_t tc = (tcRow != NULL) ? tcRow[x] : 0u;
+            if ((tc & 0xFF000000u) == 0u) {
+                int base = static_cast<int>(idxRow[x]) * 3;
+                uint32_t r = activePaletteRgb[base];
+                uint32_t g = activePaletteRgb[base + 1];
+                uint32_t b = activePaletteRgb[base + 2];
+                // Alpha = 128 marks crisp UI / text / outline / cursor / emissive pixels.
+                dstRow[x] = 0x80000000u | (b << 16) | (g << 8) | r;
+            } else {
+                if (useFade) {
+                    tc = trueColorApplyFade(tc, fade);
+                }
+                uint32_t r = (tc >> 16) & 0xFFu;
+                uint32_t g = (tc >> 8) & 0xFFu;
+                uint32_t b = tc & 0xFFu;
+                // Alpha = 255 marks Map TrueColor pixels for edge-aware GPU upscaling + CAS + bloom.
+                dstRow[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
+            }
         }
     }
 }

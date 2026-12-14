@@ -4,12 +4,15 @@
 #include <cmath>
 #include <string.h>
 
+#include "plib/gnw/gl_shader_presenter.h"
 #include "plib/gnw/gnw.h"
 #include "plib/gnw/grbuf.h"
 #include "plib/gnw/hd_textures.h"
 #include "plib/gnw/mouse.h"
 #include "plib/gnw/truecolor.h"
 #include "plib/gnw/winmain.h"
+
+#include <vector>
 
 namespace fallout {
 
@@ -50,8 +53,11 @@ static bool gVsyncEnabled = true;
 static int gRequestedFpsLimit = 60;
 static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
 static bool gDetailEnhanceEnabled = true;
-static int gSharpenStrength = 50;
+static int gSharpenStrength = 72;
 static int gTextureScale = 1;
+static GlShaderPresenter gGlPresenter;
+static GlShaderParams gGlShaderParams;
+static std::vector<uint32_t> gGlUploadStaging;
 
 static constexpr int kMaxPresentationCropDepth = 8;
 static SDL_Rect gCropStack[kMaxPresentationCropDepth];
@@ -775,10 +781,18 @@ bool svga_init(VideoOptions* video_options)
     gScaleFilter = video_options->scaleFilter;
     gDetailEnhanceEnabled = video_options->detailEnhance;
     gSharpenStrength = std::clamp(video_options->sharpenStrength, 0, 100);
+    gGlShaderParams.sharpenStrength = gSharpenStrength;
+    gGlShaderParams.bloomEnabled = video_options->emissiveBloom;
+    gGlShaderParams.filmicToneMap = video_options->filmicToneMap;
+    gGlShaderParams.vignetteEnabled = video_options->vignette;
+    gGlShaderParams.crtEffect = video_options->crtEffect;
+    gGlShaderParams.scaleFilter = video_options->scaleFilter;
+
     trueColorSetEnabled(video_options->trueColorLighting);
     trueColorSetColoredLightingEnabled(video_options->coloredLighting);
     trueColorSetContactShadowsEnabled(video_options->contactShadows);
     trueColorSetEmissiveBloomEnabled(video_options->emissiveBloom);
+    trueColorSetGpuBloomActive(false);
     hdTexturesSetEnabled(video_options->hdTextures);
     gCropStackDepth = 0;
     sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));
@@ -834,14 +848,6 @@ bool svga_init(VideoOptions* video_options)
         windowFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
 
-    gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        windowW,
-        windowH,
-        windowFlags);
-    if (gSdlWindow == NULL) {
-        return false;
-    }
-
     gSdlSurface = SDL_CreateRGBSurface(0,
         logicalW,
         logicalH,
@@ -851,9 +857,6 @@ bool svga_init(VideoOptions* video_options)
         0,
         0);
     if (gSdlSurface == NULL) {
-        SDL_DestroyWindow(gSdlWindow);
-        gSdlWindow = NULL;
-
         return false;
     }
 
@@ -873,17 +876,61 @@ bool svga_init(VideoOptions* video_options)
 
     trueColorScreenInit(logicalW, logicalH);
 
-    if (!createRenderer(logicalW, logicalH)) {
-        destroyRenderer();
-        trueColorScreenExit();
+    bool useGlShaders = video_options->gpuShaders && video_options->renderer[0] == '\0';
+    bool glReady = false;
+    if (useGlShaders) {
+        GlShaderPresenter::configureWindowAttributes();
+        gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+            windowW,
+            windowH,
+            windowFlags | SDL_WINDOW_OPENGL);
+        if (gSdlWindow != NULL && gGlPresenter.init(gSdlWindow, logicalW, logicalH, gVsyncEnabled, gGlShaderParams)) {
+            glReady = true;
+            gMaxTextureWidth = gGlPresenter.maxTextureSize();
+            gMaxTextureHeight = gGlPresenter.maxTextureSize();
+            trueColorSetGpuBloomActive(video_options->emissiveBloom);
+            if (gVsyncEnabled && gGlPresenter.isVsyncActive() && (gRequestedFpsLimit == 0 || gRequestedFpsLimit == 60)) {
+                sharedFpsLimiter.setFps(0);
+            } else {
+                sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));
+            }
+            updateFadeTransformFromPalette();
+            screenMarkFullDirty();
+            gForcePresentFrames = 2;
+            SDL_GL_GetDrawableSize(gSdlWindow, &gLastOutputWidth, &gLastOutputHeight);
+        } else {
+            gGlPresenter.shutdown();
+            if (gSdlWindow != NULL) {
+                SDL_DestroyWindow(gSdlWindow);
+                gSdlWindow = NULL;
+            }
+        }
+    }
 
-        SDL_FreeSurface(gSdlSurface);
-        gSdlSurface = NULL;
+    if (!glReady) {
+        gSdlWindow = SDL_CreateWindow(GNW95_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+            windowW,
+            windowH,
+            windowFlags);
+        if (gSdlWindow == NULL) {
+            trueColorScreenExit();
+            SDL_FreeSurface(gSdlSurface);
+            gSdlSurface = NULL;
+            return false;
+        }
 
-        SDL_DestroyWindow(gSdlWindow);
-        gSdlWindow = NULL;
+        if (!createRenderer(logicalW, logicalH)) {
+            destroyRenderer();
+            trueColorScreenExit();
 
-        return false;
+            SDL_FreeSurface(gSdlSurface);
+            gSdlSurface = NULL;
+
+            SDL_DestroyWindow(gSdlWindow);
+            gSdlWindow = NULL;
+
+            return false;
+        }
     }
 
     mouse_blit_trans = NULL;
@@ -899,6 +946,9 @@ bool svga_init(VideoOptions* video_options)
 
 void svga_exit()
 {
+    trueColorSetGpuBloomActive(false);
+    gGlPresenter.shutdown();
+    gGlUploadStaging.clear();
     destroyRenderer();
     trueColorScreenExit();
 
@@ -949,7 +999,9 @@ double screenGetMouseScale()
 
     int outW = windowWidth;
     int outH = windowHeight;
-    if (gSdlRenderer != NULL) {
+    if (gGlPresenter.isActive()) {
+        SDL_GL_GetDrawableSize(gSdlWindow, &outW, &outH);
+    } else if (gSdlRenderer != NULL) {
         SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
     }
     if (outW <= 0 || outH <= 0) {
@@ -983,7 +1035,7 @@ void screenWindowToLogical(int windowX, int windowY, float* logicalX, float* log
     *logicalX = static_cast<float>(windowX);
     *logicalY = static_cast<float>(windowY);
 
-    if (gSdlWindow == NULL || gSdlRenderer == NULL) {
+    if (gSdlWindow == NULL || (!gGlPresenter.isActive() && gSdlRenderer == NULL)) {
         return;
     }
 
@@ -992,7 +1044,11 @@ void screenWindowToLogical(int windowX, int windowY, float* logicalX, float* log
     int outW = 0;
     int outH = 0;
     SDL_GetWindowSize(gSdlWindow, &winW, &winH);
-    SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
+    if (gGlPresenter.isActive()) {
+        SDL_GL_GetDrawableSize(gSdlWindow, &outW, &outH);
+    } else {
+        SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
+    }
     if (winW <= 0 || winH <= 0 || outW <= 0 || outH <= 0) {
         return;
     }
@@ -1182,8 +1238,83 @@ static void destroyRenderer()
 
 void handleWindowSizeChanged()
 {
+    if (gGlPresenter.isActive()) {
+        if (gSdlWindow != NULL) {
+            SDL_GL_GetDrawableSize(gSdlWindow, &gLastOutputWidth, &gLastOutputHeight);
+        }
+        gForcePresentFrames = 2;
+        return;
+    }
     destroyRenderer();
     createRenderer(screenGetWidth(), screenGetHeight());
+}
+
+static void uploadDirtyRectGl()
+{
+    if (gSdlSurface == NULL || !gGlPresenter.isActive()) {
+        return;
+    }
+
+    if (gDirtyRect.dirty) {
+        SDL_Rect rect;
+        rect.x = gDirtyRect.x;
+        rect.y = gDirtyRect.y;
+        rect.w = gDirtyRect.w;
+        rect.h = gDirtyRect.h;
+
+        if (rect.w > 0 && rect.h > 0) {
+            size_t needed = static_cast<size_t>(rect.w) * static_cast<size_t>(rect.h);
+            if (gGlUploadStaging.size() < needed) {
+                gGlUploadStaging.resize(needed);
+            }
+
+            const uint32_t* tcPixels = (trueColorIsEnabled() && trueColorScreenHasPixels()) ? trueColorScreenGetPixels() : NULL;
+            trueColorPackSceneRectRGBA8(
+                static_cast<const unsigned char*>(gSdlSurface->pixels),
+                gSdlSurface->pitch,
+                tcPixels,
+                trueColorScreenGetPitch(),
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                gActivePaletteRgb,
+                &gFadeTransform,
+                gGlUploadStaging.data(),
+                rect.w);
+
+            const HdBackdropLayer* backdrop = hdTexturesGetActiveBackdrop();
+            if (backdrop != NULL && !backdrop->replaceEntireScreen && !backdrop->refIndexed.empty()) {
+                int x1 = std::max(rect.x, backdrop->logicalX);
+                int y1 = std::max(rect.y, backdrop->logicalY);
+                int x2 = std::min(rect.x + rect.w, backdrop->logicalX + backdrop->logicalW);
+                int y2 = std::min(rect.y + rect.h, backdrop->logicalY + backdrop->logicalH);
+                const unsigned char* surfacePixels = static_cast<const unsigned char*>(gSdlSurface->pixels);
+                for (int py = y1; py < y2; ++py) {
+                    const unsigned char* surfRow = surfacePixels + py * gSdlSurface->pitch;
+                    const unsigned char* refRow = backdrop->refIndexed.data() + static_cast<size_t>(py - backdrop->logicalY) * static_cast<size_t>(backdrop->logicalW);
+                    uint32_t* dstRow = gGlUploadStaging.data() + static_cast<size_t>(py - rect.y) * static_cast<size_t>(rect.w);
+                    for (int px = x1; px < x2; ++px) {
+                        if (surfRow[px] == refRow[px - backdrop->logicalX]) {
+                            dstRow[px - rect.x] &= 0x00FFFFFFu;
+                        }
+                    }
+                }
+            }
+
+            gGlPresenter.uploadSceneRect(rect.x, rect.y, rect.w, rect.h, gGlUploadStaging.data(), rect.w);
+        }
+
+        svgaDirtyRectReset(&gDirtyRect);
+    }
+
+    const unsigned char* emissiveRgb = NULL;
+    int ew = 0;
+    int eh = 0;
+    bool hasEmissive = false;
+    if (trueColorMapConsumeEmissiveHalf(&emissiveRgb, &ew, &eh, &hasEmissive)) {
+        gGlPresenter.uploadEmissiveMap(ew, eh, emissiveRgb, hasEmissive);
+    }
 }
 
 static void uploadDirtyRect()
@@ -1345,13 +1476,24 @@ static void uploadDirtyRect()
 
 void renderPresent()
 {
-    if (gSdlRenderer == NULL || gSdlTexture == NULL) {
+    const bool useGl = gGlPresenter.isActive();
+    if (!useGl && (gSdlRenderer == NULL || gSdlTexture == NULL)) {
         return;
     }
 
     int outW = 0;
     int outH = 0;
-    if (SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH) == 0
+    if (useGl) {
+        if (gSdlWindow == NULL) {
+            return;
+        }
+        SDL_GL_GetDrawableSize(gSdlWindow, &outW, &outH);
+        if (outW > 0 && outH > 0 && (outW != gLastOutputWidth || outH != gLastOutputHeight)) {
+            gLastOutputWidth = outW;
+            gLastOutputHeight = outH;
+            gForcePresentFrames = 2;
+        }
+    } else if (SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH) == 0
         && outW > 0 && outH > 0
         && (outW != gLastOutputWidth || outH != gLastOutputHeight)) {
         handleWindowSizeChanged();
@@ -1362,7 +1504,11 @@ void renderPresent()
     }
 
     const bool hadDirtyPixels = gDirtyRect.dirty;
-    uploadDirtyRect();
+    if (useGl) {
+        uploadDirtyRectGl();
+    } else {
+        uploadDirtyRect();
+    }
 
     SDL_Rect srcRect;
     getActiveSourceRect(&srcRect);
@@ -1400,6 +1546,36 @@ void renderPresent()
     gLastPresentedFade = gFadeTransform;
     if (gForcePresentFrames > 0) {
         --gForcePresentFrames;
+    }
+
+    if (useGl) {
+        std::string nativeBackdropPath;
+        const char* backdropPathPtr = NULL;
+        int bx = 0;
+        int by = 0;
+        int bw = 0;
+        int bh = 0;
+        bool replaceScreen = false;
+        if (backdrop != NULL && hdTexturesResolveFile(backdrop->relPath.c_str(), &nativeBackdropPath)) {
+            backdropPathPtr = nativeBackdropPath.c_str();
+            bx = backdrop->logicalX;
+            by = backdrop->logicalY;
+            bw = backdrop->logicalW;
+            bh = backdrop->logicalH;
+            replaceScreen = backdrop->replaceEntireScreen;
+        }
+        gGlPresenter.present(
+            srcRect,
+            outW,
+            outH,
+            backdropPathPtr,
+            bx,
+            by,
+            bw,
+            bh,
+            replaceScreen,
+            gFadeTransform);
+        return;
     }
 
     SvgaPresentLayout layout;

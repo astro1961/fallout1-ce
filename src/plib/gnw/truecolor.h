@@ -29,6 +29,8 @@ void trueColorSetContactShadowsEnabled(bool enabled);
 bool trueColorIsContactShadowsEnabled();
 void trueColorSetEmissiveBloomEnabled(bool enabled);
 bool trueColorIsEmissiveBloomEnabled();
+void trueColorSetGpuBloomActive(bool active);
+bool trueColorIsGpuBloomActive();
 
 // Current RGB light tint (8.8 fixed-point; 256 = neutral white).
 void trueColorSetLightTint(int tintR, int tintG, int tintB);
@@ -89,6 +91,27 @@ void trueColorMapApplyEmissiveBloom(
     int width,
     int height,
     const unsigned char* activePaletteRgb);
+bool trueColorMapConsumeEmissiveHalf(
+    const unsigned char** outRgb24,
+    int* outWidth,
+    int* outHeight,
+    bool* outHasPixels);
+
+// Pack a 1x logical dirty rect into little-endian GL_RGBA8 (R,G,B,A bytes) for GPU shaders:
+//   A = 255 for Map TrueColor pixels, A = 128 for crisp UI/text/outline/cursor pixels.
+void trueColorPackSceneRectRGBA8(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const unsigned char* activePaletteRgb,
+    const TrueColorFadeTransform* fade,
+    uint32_t* dstRgba,
+    int dstStridePixels);
 
 // Screen-space parallel 32-bit TrueColor framebuffer (mirrors gSdlSurface).
 bool trueColorScreenInit(int width, int height);

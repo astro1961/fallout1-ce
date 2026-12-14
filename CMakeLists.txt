@@ -260,6 +260,8 @@ target_sources(${EXECUTABLE_NAME} PUBLIC
     "src/plib/gnw/mouse.h"
     "src/plib/gnw/rect.cc"
     "src/plib/gnw/rect.h"
+    "src/plib/gnw/gl_shader_presenter.cc"
+    "src/plib/gnw/gl_shader_presenter.h"
     "src/plib/gnw/hd_textures.cc"
     "src/plib/gnw/hd_textures.h"
     "src/plib/gnw/png_decoder.cc"
@@ -464,7 +466,7 @@ if(BUILD_TESTING)
     target_include_directories(cache_modern_test PRIVATE src)
     add_test(NAME cache_modern COMMAND cache_modern_test)
 
-    add_executable(video_modern_test tests/video_modern_test.cc src/plib/gnw/svga.cc src/plib/gnw/truecolor.cc src/plib/gnw/hd_textures.cc src/plib/gnw/png_decoder.cc src/fps_limiter.cc)
+    add_executable(video_modern_test tests/video_modern_test.cc src/plib/gnw/svga.cc src/plib/gnw/gl_shader_presenter.cc src/plib/gnw/truecolor.cc src/plib/gnw/hd_textures.cc src/plib/gnw/png_decoder.cc src/fps_limiter.cc)
     target_include_directories(video_modern_test PRIVATE src ${SDL2_INCLUDE_DIRS})
     target_link_libraries(video_modern_test PRIVATE ${SDL2_LIBRARIES} Threads::Threads)
     add_test(NAME video_modern COMMAND video_modern_test)

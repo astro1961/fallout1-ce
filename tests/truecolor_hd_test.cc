@@ -594,6 +594,57 @@ static void testPersistentEnhance2xWorkerPool()
     trueColorShutdownWorkers();
 }
 
+static void testGpuShaderPackerAndEmissiveCapture()
+{
+    unsigned char pal[256 * 3];
+    for (int i = 0; i < 256; ++i) {
+        pal[i * 3 + 0] = static_cast<unsigned char>(i);
+        pal[i * 3 + 1] = static_cast<unsigned char>(255 - i);
+        pal[i * 3 + 2] = 64;
+    }
+    pal[241 * 3 + 0] = 255;
+    pal[241 * 3 + 1] = 120;
+    pal[241 * 3 + 2] = 0;
+
+    const int W = 16;
+    const int H = 16;
+    std::vector<unsigned char> idx(W * H, 10);
+    std::vector<uint32_t> tc(W * H, 0);
+    tc[2 * W + 3] = 0xFF112233u; // Map TrueColor pixel
+    idx[2 * W + 4] = 200;        // UI/indexed pixel (tc == 0)
+
+    std::vector<uint32_t> rgba(W * H, 0);
+    TrueColorFadeTransform id;
+    trueColorPackSceneRectRGBA8(idx.data(), W, tc.data(), W, 0, 0, W, H, pal, &id, rgba.data(), W);
+
+    // Map pixel gets A=255 (0xFF) and RGBA bytes (0x11, 0x22, 0x33, 0xFF) -> 0xFF332211u
+    assert(rgba[2 * W + 3] == 0xFF332211u);
+    // UI pixel gets A=128 (0x80) and palette RGB (200, 55, 64)
+    assert(rgba[2 * W + 4] == (0x80000000u | (64u << 16) | (55u << 8) | 200u));
+
+    // GPU bloom half-res emissive capture path
+    assert(trueColorMapInit(idx.data(), W, H));
+    trueColorSetEnabled(true);
+    trueColorSetEmissiveBloomEnabled(true);
+    trueColorSetGpuBloomActive(true);
+    idx[6 * W + 6] = 241; // fire pixel
+    trueColorMapApplyEmissiveBloom(idx.data(), W, 0, 0, W, H, pal);
+
+    const unsigned char* halfRgb = NULL;
+    int hw = 0, hh = 0;
+    bool hasPx = false;
+    assert(trueColorMapConsumeEmissiveHalf(&halfRgb, &hw, &hh, &hasPx));
+    assert(hw == W / 2 && hh == H / 2 && hasPx && halfRgb != NULL);
+    // Cell (3, 3) covers (6..7, 6..7) and captured warm orange fire
+    int base = (3 * hw + 3) * 3;
+    assert(halfRgb[base] > 100 && halfRgb[base + 1] > 40 && halfRgb[base + 2] == 0);
+    // Second consume without updates returns false (no redundant GPU upload)
+    assert(!trueColorMapConsumeEmissiveHalf(&halfRgb, &hw, &hh, &hasPx));
+
+    trueColorSetGpuBloomActive(false);
+    trueColorMapExit();
+}
+
 } // namespace
 } // namespace fallout
 
@@ -607,6 +658,7 @@ int main()
     fallout::testEnhanced2xUpscalerAndAntiBanding();
     fallout::testColoredLightingShadowsAndBloom();
     fallout::testPersistentEnhance2xWorkerPool();
+    fallout::testGpuShaderPackerAndEmissiveCapture();
     printf("truecolor_hd_test passed!\n");
     return 0;
 }

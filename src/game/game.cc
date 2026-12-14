@@ -240,6 +240,26 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
                 video_options.emissiveBloom = emissiveBloom;
             }
 
+            bool gpuShaders;
+            if (configGetBool(&resolutionConfig, "MAIN", "GPU_SHADERS", &gpuShaders)) {
+                video_options.gpuShaders = gpuShaders;
+            }
+
+            bool filmicToneMap;
+            if (configGetBool(&resolutionConfig, "MAIN", "FILMIC_TONEMAP", &filmicToneMap)) {
+                video_options.filmicToneMap = filmicToneMap;
+            }
+
+            bool vignette;
+            if (configGetBool(&resolutionConfig, "MAIN", "VIGNETTE", &vignette)) {
+                video_options.vignette = vignette;
+            }
+
+            bool crtEffect;
+            if (configGetBool(&resolutionConfig, "MAIN", "CRT_EFFECT", &crtEffect)) {
+                video_options.crtEffect = crtEffect;
+            }
+
             bool hdTextures;
             if (configGetBool(&resolutionConfig, "MAIN", "HD_TEXTURES", &hdTextures)) {
                 video_options.hdTextures = hdTextures;
