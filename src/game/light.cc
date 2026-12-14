@@ -210,8 +210,9 @@ void light_get_ambient_tint(int ambient, int* outR, int* outG, int* outB)
         int clamped = std::max(ambient, LIGHT_LEVEL_MIN);
         int darkFactor = ((kDayThreshold - clamped) * 256) / (kDayThreshold - LIGHT_LEVEL_MIN);
         darkFactor = std::clamp(darkFactor, 0, 256);
-        r = 256 - ((36 * darkFactor) >> 8); // down to 220
-        g = 256 - ((20 * darkFactor) >> 8); // down to 236
+        // Very subtle cool-white shift in darkness (stays harmonious with Fallout's warm ochre palette).
+        r = 256 - ((10 * darkFactor) >> 8); // down to 246
+        g = 256 - ((5 * darkFactor) >> 8);  // down to 251
         b = 256;
     }
 

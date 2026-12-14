@@ -801,9 +801,19 @@ void trueColorMapApplyEmissiveBloom(
             int gx = (px >> 2) - cellX0;
             size_t cellIdx = static_cast<size_t>(gy) * static_cast<size_t>(gw) + static_cast<size_t>(gx);
             int base = static_cast<int>(idx) * 3;
-            sBufA[cellIdx * 3u] += static_cast<int>(palRgb[base]);
-            sBufA[cellIdx * 3u + 1u] += static_cast<int>(palRgb[base + 1]);
-            sBufA[cellIdx * 3u + 2u] += static_cast<int>(palRgb[base + 2]);
+            int sr = static_cast<int>(palRgb[base]);
+            int sg = static_cast<int>(palRgb[base + 1]);
+            int sb = static_cast<int>(palRgb[base + 2]);
+            if (idx >= 233 && idx <= 237) {
+                // Soften cold cyan-blue CRT monitor bloom toward natural cool-white to match Fallout's warm palette.
+                int avg = (sr + sg + sb) / 3;
+                sr = (sr + avg * 2) / 3;
+                sg = (sg + avg * 2) / 3;
+                sb = (sb + avg * 2) / 3;
+            }
+            sBufA[cellIdx * 3u] += sr;
+            sBufA[cellIdx * 3u + 1u] += sg;
+            sBufA[cellIdx * 3u + 2u] += sb;
             sCellCount[cellIdx] += 1;
         }
     }

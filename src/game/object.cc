@@ -3906,14 +3906,15 @@ static void classifyLightEmitterColor(const Object* obj, int* outR, int* outG, i
 
     if ((obj->flags & OBJECT_TRANS_RED) != 0) {
         *outR = 256;
-        *outG = 128;
-        *outB = 108;
+        *outG = 176;
+        *outB = 160;
         return;
     }
 
     if ((obj->flags & OBJECT_TRANS_ENERGY) != 0) {
-        *outR = 136;
-        *outG = 214;
+        // Crisp cool-white light (blends naturally with Fallout's warm yellow/ochre palette).
+        *outR = 224;
+        *outG = 242;
         *outB = 256;
         return;
     }
@@ -3937,10 +3938,10 @@ static void classifyLightEmitterColor(const Object* obj, int* outR, int* outG, i
                 || strstr(lower, "flam") != NULL || strstr(lower, "expl") != NULL
                 || strstr(lower, "barr") != NULL || strstr(lower, "cand") != NULL
                 || strstr(lower, "bonf") != NULL) {
-                // Warm amber firelight.
+                // Warm golden-amber firelight.
                 r = 256;
-                g = 186;
-                b = 112;
+                g = 204;
+                b = 146;
             } else if (strstr(lower, "slim") != NULL || strstr(lower, "goo") != NULL
                 || strstr(lower, "comp") != NULL || strstr(lower, "term") != NULL
                 || strstr(lower, "mon") != NULL || strstr(lower, "cons") != NULL
@@ -3948,28 +3949,28 @@ static void classifyLightEmitterColor(const Object* obj, int* outR, int* outG, i
                 || strstr(lower, "vat") != NULL || strstr(lower, "glow") != NULL
                 || strstr(lower, "tube") != NULL || strstr(lower, "panl") != NULL
                 || strstr(lower, "mach") != NULL) {
-                // Radioactive slime / Vault-Tec CRT emerald green.
-                r = 152;
+                // Soft Vault-Tec green-white terminal / slime light.
+                r = 196;
                 g = 256;
-                b = 160;
+                b = 200;
             } else if (strstr(lower, "ffld") != NULL || strstr(lower, "ener") != NULL
                 || strstr(lower, "elec") != NULL || strstr(lower, "plas") != NULL
                 || strstr(lower, "lasr") != NULL || strstr(lower, "forc") != NULL
                 || strstr(lower, "blue") != NULL || strstr(lower, "beam") != NULL
                 || strstr(lower, "coil") != NULL || strstr(lower, "arc") != NULL
                 || strstr(lower, "gen") != NULL) {
-                // Electric cyan-blue energy / forcefield light.
-                r = 140;
-                g = 214;
+                // Natural bright cool-white energy / forcefield light.
+                r = 228;
+                g = 244;
                 b = 256;
             } else if (strstr(lower, "alrm") != NULL || strstr(lower, "red") != NULL
                 || strstr(lower, "neon") != NULL || strstr(lower, "sign") != NULL
                 || strstr(lower, "exit") != NULL || strstr(lower, "emer") != NULL
                 || strstr(lower, "warn") != NULL) {
-                // Crimson alarm / neon red light.
+                // Tasteful warm crimson-white alarm / neon light.
                 r = 256;
-                g = 134;
-                b = 114;
+                g = 176;
+                b = 160;
             }
         }
     }
