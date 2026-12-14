@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include <SDL.h>
 
 #include "game/actions.h"
@@ -226,6 +228,16 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
             bool hdTextures;
             if (configGetBool(&resolutionConfig, "MAIN", "HD_TEXTURES", &hdTextures)) {
                 video_options.hdTextures = hdTextures;
+            }
+
+            bool detailEnhance;
+            if (configGetBool(&resolutionConfig, "MAIN", "DETAIL_ENHANCE", &detailEnhance)) {
+                video_options.detailEnhance = detailEnhance;
+            }
+
+            int sharpenStrength;
+            if (config_get_value(&resolutionConfig, "MAIN", "SHARPEN_STRENGTH", &sharpenStrength)) {
+                video_options.sharpenStrength = std::clamp(sharpenStrength, 0, 100);
             }
 
             char* hdPathStr = NULL;

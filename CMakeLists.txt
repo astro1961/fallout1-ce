@@ -40,6 +40,9 @@ if(ENABLE_LTO)
     endif()
 endif()
 
+find_package(Threads REQUIRED)
+target_link_libraries(${EXECUTABLE_NAME} Threads::Threads)
+
 if(ASAN)
     target_compile_options(${EXECUTABLE_NAME} PUBLIC "-fsanitize=address;-fsanitize-recover=address")
     target_link_options(${EXECUTABLE_NAME} PUBLIC "-fsanitize=address;-fsanitize-recover=address")
@@ -430,7 +433,7 @@ if(BUILD_TESTING)
 
     add_executable(color_test tests/color_test.cc src/plib/color/color.cc src/plib/gnw/truecolor.cc src/fps_limiter.cc)
     target_include_directories(color_test PRIVATE src ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(color_test PRIVATE ${SDL2_LIBRARIES})
+    target_link_libraries(color_test PRIVATE ${SDL2_LIBRARIES} Threads::Threads)
     add_test(NAME color COMMAND color_test)
 
     add_executable(movie_test tests/movie_test.cc src/movie_lib.cc src/audio_engine.cc src/platform_compat.cc)
@@ -463,11 +466,11 @@ if(BUILD_TESTING)
 
     add_executable(video_modern_test tests/video_modern_test.cc src/plib/gnw/svga.cc src/plib/gnw/truecolor.cc src/plib/gnw/hd_textures.cc src/plib/gnw/png_decoder.cc src/fps_limiter.cc)
     target_include_directories(video_modern_test PRIVATE src ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(video_modern_test PRIVATE ${SDL2_LIBRARIES})
+    target_link_libraries(video_modern_test PRIVATE ${SDL2_LIBRARIES} Threads::Threads)
     add_test(NAME video_modern COMMAND video_modern_test)
 
     add_executable(truecolor_hd_test tests/truecolor_hd_test.cc src/plib/gnw/truecolor.cc src/plib/gnw/png_decoder.cc src/plib/gnw/hd_textures.cc)
     target_include_directories(truecolor_hd_test PRIVATE src ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(truecolor_hd_test PRIVATE ${SDL2_LIBRARIES})
+    target_link_libraries(truecolor_hd_test PRIVATE ${SDL2_LIBRARIES} Threads::Threads)
     add_test(NAME truecolor_hd COMMAND truecolor_hd_test)
 endif()

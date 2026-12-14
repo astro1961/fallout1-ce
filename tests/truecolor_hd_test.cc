@@ -388,6 +388,69 @@ static void testHdTextureManagerDiscoveryAndBlit()
     std::filesystem::remove_all(root, ec);
 }
 
+static void testEnhanced2xUpscalerAndAntiBanding()
+{
+    const int W = 8;
+    const int H = 4;
+    std::vector<unsigned char> idx(W * H, 1);
+    std::vector<uint32_t> tc(W * H, 0);
+    uint32_t lut[256];
+    for (int i = 0; i < 256; ++i) {
+        lut[i] = 0xFF000000u | (static_cast<uint32_t>(i) << 16) | (static_cast<uint32_t>(i) << 8) | static_cast<uint32_t>(i);
+    }
+    lut[250] = 0xFF00FF00u; // bright green UI/outline pixel
+
+    // Smooth dark penumbra gradient across row 0..3 (columns 0..6), with a crisp UI/outline pixel at col 7.
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W - 1; ++x) {
+            unsigned char v = static_cast<unsigned char>(x * 16);
+            tc[y * W + x] = 0xFF000000u | (static_cast<uint32_t>(v) << 16) | (static_cast<uint32_t>(v) << 8) | static_cast<uint32_t>(v);
+        }
+        idx[y * W + (W - 1)] = 250;
+        tc[y * W + (W - 1)] = 0u; // UI/outline pixel
+    }
+
+    std::vector<uint32_t> out((W * 2) * (H * 2), 0);
+    TrueColorFadeTransform id;
+    trueColorBlitEnhanced2xToARGB8888(
+        idx.data(), W,
+        tc.data(), W,
+        W, H,
+        0, 0, W, H,
+        lut, &id,
+        50,
+        true, 16, 8, 0, 0xFF000000u,
+        reinterpret_cast<unsigned char*>(out.data()), W * 2 * 4);
+
+    // 1. Smooth penumbra sub-pixels between x=2 (32) and x=3 (48) must interpolate smoothly (not flat 32,32 | 48,48).
+    int row2 = 2 * (W * 2);
+    int subLeft = static_cast<int>((out[row2 + 2 * 2 + 0] >> 16) & 0xFFu);
+    int subRight = static_cast<int>((out[row2 + 2 * 2 + 1] >> 16) & 0xFFu);
+    assert(subRight > subLeft);
+    assert(subLeft >= 27 && subLeft <= 33);
+    assert(subRight >= 35 && subRight <= 41);
+
+    // 2. UI/outline pixel at col 7 must render as exact 2x2 bright green with zero map bleed.
+    assert(out[row2 + 7 * 2 + 0] == 0xFF00FF00u);
+    assert(out[row2 + 7 * 2 + 1] == 0xFF00FF00u);
+    assert(out[row2 + (W * 2) + 7 * 2 + 0] == 0xFF00FF00u);
+    assert(out[row2 + (W * 2) + 7 * 2 + 1] == 0xFF00FF00u);
+
+    // 3. Adjacent map pixel at col 6 must NOT pick up any bright green from col 7 UI pixel.
+    int col6G = static_cast<int>((out[row2 + 6 * 2 + 1] >> 8) & 0xFFu);
+    assert(col6G <= 100);
+
+    // 4. Crisp indexed 2x pixel doubling for UI-only screens.
+    std::vector<uint32_t> outIdx((W * 2) * (H * 2), 0);
+    trueColorBlitIndexed2xToARGB8888(
+        idx.data(), W,
+        0, 0, W, H,
+        lut,
+        reinterpret_cast<unsigned char*>(outIdx.data()), W * 2 * 4);
+    assert(outIdx[row2 + 7 * 2 + 0] == 0xFF00FF00u);
+    assert(outIdx[row2 + 7 * 2 + 1] == 0xFF00FF00u);
+}
+
 } // namespace
 } // namespace fallout
 
@@ -398,6 +461,7 @@ int main()
     fallout::testMapScreenAndMouseMask();
     fallout::testPngDecoderAndResampler();
     fallout::testHdTextureManagerDiscoveryAndBlit();
+    fallout::testEnhanced2xUpscalerAndAntiBanding();
     printf("truecolor_hd_test passed!\n");
     return 0;
 }

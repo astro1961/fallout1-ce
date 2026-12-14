@@ -1802,54 +1802,81 @@ void floor_draw(int fid, int x, int y, Rect* rect)
             goto out;
         }
 
+        const bool smoothFloorLight = trueColorMapIsTarget(buf);
+        if (smoothFloorLight) {
+            for (int k = 0; k < 3280; ++k) {
+                intensity_map[k] = -1;
+            }
+        }
+
         for (int i = 0; i < 5; i++) {
             RightsideUpTriangle* triangle = &(rightside_up_triangles[i]);
-            int v32 = verticies[triangle->field_8].intensity;
+            int topVal = verticies[triangle->field_8].intensity;
+            int leftVal = verticies[triangle->field_0].intensity;
+            int rightVal = verticies[triangle->field_4].intensity;
             int v33 = verticies[triangle->field_8].field_0;
-            int v34 = verticies[triangle->field_4].intensity - verticies[triangle->field_0].intensity;
-            // TODO: Probably wrong.
-            int v35 = v34 / 32;
-            int v36 = (verticies[triangle->field_0].intensity - v32) / 13;
             int* v37 = &(intensity_map[v33]);
-            if (v35 != 0) {
-                if (v36 != 0) {
-                    for (int i = 0; i < 13; i++) {
-                        int v41 = v32;
-                        int v42 = rightside_up_table[i].field_4;
-                        v37 += rightside_up_table[i].field_0;
-                        for (int j = 0; j < v42; j++) {
-                            *v37++ = v41;
-                            v41 += v35;
-                        }
-                        v32 += v36;
+
+            if (smoothFloorLight) {
+                // Exact 24.8 fixed-point Gouraud interpolation eliminates triangle truncation seams.
+                int curY = topVal << 8;
+                int stepX = ((rightVal - leftVal) << 8) / 32;
+                int stepY = ((leftVal - topVal) << 8) / 13;
+                for (int r = 0; r < 13; r++) {
+                    int curX = curY;
+                    int count = rightside_up_table[r].field_4;
+                    v37 += rightside_up_table[r].field_0;
+                    for (int j = 0; j < count; j++) {
+                        *v37++ = (curX + 128) >> 8;
+                        curX += stepX;
                     }
-                } else {
-                    for (int i = 0; i < 13; i++) {
-                        int v38 = v32;
-                        int v39 = rightside_up_table[i].field_4;
-                        v37 += rightside_up_table[i].field_0;
-                        for (int j = 0; j < v39; j++) {
-                            *v37++ = v38;
-                            v38 += v35;
-                        }
-                    }
+                    curY += stepY;
                 }
             } else {
-                if (v36 != 0) {
-                    for (int i = 0; i < 13; i++) {
-                        int v46 = rightside_up_table[i].field_4;
-                        v37 += rightside_up_table[i].field_0;
-                        for (int j = 0; j < v46; j++) {
-                            *v37++ = v32;
+                int v32 = topVal;
+                int v34 = rightVal - leftVal;
+                int v35 = v34 / 32;
+                int v36 = (leftVal - v32) / 13;
+                if (v35 != 0) {
+                    if (v36 != 0) {
+                        for (int r = 0; r < 13; r++) {
+                            int v41 = v32;
+                            int v42 = rightside_up_table[r].field_4;
+                            v37 += rightside_up_table[r].field_0;
+                            for (int j = 0; j < v42; j++) {
+                                *v37++ = v41;
+                                v41 += v35;
+                            }
+                            v32 += v36;
                         }
-                        v32 += v36;
+                    } else {
+                        for (int r = 0; r < 13; r++) {
+                            int v38 = v32;
+                            int v39 = rightside_up_table[r].field_4;
+                            v37 += rightside_up_table[r].field_0;
+                            for (int j = 0; j < v39; j++) {
+                                *v37++ = v38;
+                                v38 += v35;
+                            }
+                        }
                     }
                 } else {
-                    for (int i = 0; i < 13; i++) {
-                        int v44 = rightside_up_table[i].field_4;
-                        v37 += rightside_up_table[i].field_0;
-                        for (int j = 0; j < v44; j++) {
-                            *v37++ = v32;
+                    if (v36 != 0) {
+                        for (int r = 0; r < 13; r++) {
+                            int v46 = rightside_up_table[r].field_4;
+                            v37 += rightside_up_table[r].field_0;
+                            for (int j = 0; j < v46; j++) {
+                                *v37++ = v32;
+                            }
+                            v32 += v36;
+                        }
+                    } else {
+                        for (int r = 0; r < 13; r++) {
+                            int v44 = rightside_up_table[r].field_4;
+                            v37 += rightside_up_table[r].field_0;
+                            for (int j = 0; j < v44; j++) {
+                                *v37++ = v32;
+                            }
                         }
                     }
                 }
@@ -1858,61 +1885,121 @@ void floor_draw(int fid, int x, int y, Rect* rect)
 
         for (int i = 0; i < 5; i++) {
             UpsideDownTriangle* triangle = &(upside_down_triangles[i]);
-            int v50 = verticies[triangle->field_0].intensity;
+            int topLeftVal = verticies[triangle->field_0].intensity;
+            int topRightVal = verticies[triangle->field_8].intensity;
+            int bottomVal = verticies[triangle->field_4].intensity;
             int v51 = verticies[triangle->field_0].field_0;
-            int v52 = verticies[triangle->field_8].intensity - v50;
-            // TODO: Probably wrong.
-            int v53 = v52 / 32;
-            int v54 = (verticies[triangle->field_4].intensity - v50) / 13;
             int* v55 = &(intensity_map[v51]);
-            if (v53 != 0) {
-                if (v54 != 0) {
-                    for (int i = 0; i < 13; i++) {
-                        int v59 = v50;
-                        int v60 = upside_down_table[i].field_4;
-                        v55 += upside_down_table[i].field_0;
-                        for (int j = 0; j < v60; j++) {
-                            *v55++ = v59;
-                            v59 += v53;
-                        }
-                        v50 += v54;
+
+            if (smoothFloorLight) {
+                int curY = topLeftVal << 8;
+                int stepX = ((topRightVal - topLeftVal) << 8) / 32;
+                int stepY = ((bottomVal - topLeftVal) << 8) / 13;
+                for (int r = 0; r < 13; r++) {
+                    int curX = curY;
+                    int count = upside_down_table[r].field_4;
+                    v55 += upside_down_table[r].field_0;
+                    for (int j = 0; j < count; j++) {
+                        *v55++ = (curX + 128) >> 8;
+                        curX += stepX;
                     }
-                } else {
-                    for (int i = 0; i < 13; i++) {
-                        int v56 = v50;
-                        int v57 = upside_down_table[i].field_4;
-                        v55 += upside_down_table[i].field_0;
-                        for (int j = 0; j < v57; j++) {
-                            *v55++ = v56;
-                            v56 += v53;
-                        }
-                    }
+                    curY += stepY;
                 }
             } else {
-                if (v54 != 0) {
-                    for (int i = 0; i < 13; i++) {
-                        int v64 = upside_down_table[i].field_4;
-                        v55 += upside_down_table[i].field_0;
-                        for (int j = 0; j < v64; j++) {
-                            *v55++ = v50;
+                int v50 = topLeftVal;
+                int v52 = topRightVal - v50;
+                int v53 = v52 / 32;
+                int v54 = (bottomVal - v50) / 13;
+                if (v53 != 0) {
+                    if (v54 != 0) {
+                        for (int r = 0; r < 13; r++) {
+                            int v59 = v50;
+                            int v60 = upside_down_table[r].field_4;
+                            v55 += upside_down_table[r].field_0;
+                            for (int j = 0; j < v60; j++) {
+                                *v55++ = v59;
+                                v59 += v53;
+                            }
+                            v50 += v54;
                         }
-                        v50 += v54;
+                    } else {
+                        for (int r = 0; r < 13; r++) {
+                            int v56 = v50;
+                            int v57 = upside_down_table[r].field_4;
+                            v55 += upside_down_table[r].field_0;
+                            for (int j = 0; j < v57; j++) {
+                                *v55++ = v56;
+                                v56 += v53;
+                            }
+                        }
                     }
                 } else {
-                    for (int i = 0; i < 13; i++) {
-                        int v62 = upside_down_table[i].field_4;
-                        v55 += upside_down_table[i].field_0;
-                        for (int j = 0; j < v62; j++) {
-                            *v55++ = v50;
+                    if (v54 != 0) {
+                        for (int r = 0; r < 13; r++) {
+                            int v64 = upside_down_table[r].field_4;
+                            v55 += upside_down_table[r].field_0;
+                            for (int j = 0; j < v64; j++) {
+                                *v55++ = v50;
+                            }
+                            v50 += v54;
+                        }
+                    } else {
+                        for (int r = 0; r < 13; r++) {
+                            int v62 = upside_down_table[r].field_4;
+                            v55 += upside_down_table[r].field_0;
+                            for (int j = 0; j < v62; j++) {
+                                *v55++ = v50;
+                            }
                         }
                     }
                 }
             }
         }
 
+        // Smooth out triangular hex-light facets into organic penumbra gradients
+        // while ignoring unwritten sentinel cells outside the tile diamond.
+        int smoothed_intensity_map[3280];
+        int* activeIntensityMap = intensity_map;
+        if (smoothFloorLight) {
+            int rowStart = 2 + v78;
+            int rowEnd = rowStart + v76;
+            if (rowEnd > 40) {
+                rowEnd = 40;
+            }
+            for (int r = rowStart; r < rowEnd; ++r) {
+                const int* prevRow = intensity_map + (r - 1) * 80;
+                const int* curRow = intensity_map + r * 80;
+                const int* nextRow = intensity_map + (r + 1) * 80;
+                int* outRow = smoothed_intensity_map + r * 80;
+                int colEnd = v79 + v77;
+                if (colEnd > 80) {
+                    colEnd = 80;
+                }
+                for (int c = v79; c < colEnd; ++c) {
+                    int center = curRow[c];
+                    if (center < 0) {
+                        outRow[c] = ambientIntensity;
+                        continue;
+                    }
+                    int sum = center * 4;
+                    int weight = 4;
+                    if (c > 0 && curRow[c - 1] >= 0) { sum += curRow[c - 1] * 2; weight += 2; }
+                    if (c + 1 < 80 && curRow[c + 1] >= 0) { sum += curRow[c + 1] * 2; weight += 2; }
+                    if (r > 0 && prevRow[c] >= 0) { sum += prevRow[c] * 2; weight += 2; }
+                    if (r + 1 < 41 && nextRow[c] >= 0) { sum += nextRow[c] * 2; weight += 2; }
+                    if (r > 0 && c > 0 && prevRow[c - 1] >= 0) { sum += prevRow[c - 1]; weight += 1; }
+                    if (r > 0 && c + 1 < 80 && prevRow[c + 1] >= 0) { sum += prevRow[c + 1]; weight += 1; }
+                    if (r + 1 < 41 && c > 0 && nextRow[c - 1] >= 0) { sum += nextRow[c - 1]; weight += 1; }
+                    if (r + 1 < 41 && c + 1 < 80 && nextRow[c + 1] >= 0) { sum += nextRow[c + 1]; weight += 1; }
+                    outRow[c] = (sum + (weight >> 1)) / weight;
+                }
+            }
+            activeIntensityMap = smoothed_intensity_map;
+        }
+
         unsigned char* v66 = buf + buf_full * y + x;
         unsigned char* v67 = art_frame_data(art, 0, 0) + frameWidth * v78 + v79;
-        int* v68 = &(intensity_map[160 + 80 * v78]) + v79;
+        int* v68 = &(activeIntensityMap[160 + 80 * v78]) + v79;
         int v86 = frameWidth - v77;
         int v85 = buf_full - v77;
         int v87 = 80 - v77;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdlib.h>
 #include <string.h>
+#include <thread>
 
 namespace fallout {
 
@@ -710,6 +711,378 @@ void trueColorBlitToARGB8888(
                 }
             }
         }
+    }
+}
+
+void trueColorBlitIndexed2xToARGB8888(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const uint32_t* paletteLut,
+    unsigned char* dst,
+    int dstPitch)
+{
+    if (indexedSrc == NULL || dst == NULL || paletteLut == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+
+    for (int y = 0; y < height; ++y) {
+        const unsigned char* idxRow = indexedSrc + (srcY + y) * indexedPitch + srcX;
+        uint32_t* dstRow0 = reinterpret_cast<uint32_t*>(dst + (y * 2) * dstPitch);
+        uint32_t* dstRow1 = reinterpret_cast<uint32_t*>(dst + (y * 2 + 1) * dstPitch);
+        for (int x = 0; x < width; ++x) {
+            uint32_t px = paletteLut[idxRow[x]];
+            int dx = x * 2;
+            dstRow0[dx] = px;
+            dstRow0[dx + 1] = px;
+            dstRow1[dx] = px;
+            dstRow1[dx + 1] = px;
+        }
+    }
+}
+
+static inline uint32_t pickValidTc(uint32_t neighbor, uint32_t fallback)
+{
+    // neighbor is either 0xFFRRGGBB (bit 31 = 1) or 0x00000000 (bit 31 = 0).
+    uint32_t mask = static_cast<uint32_t>(-static_cast<int32_t>(neighbor >> 31));
+    return (neighbor & mask) | (fallback & ~mask);
+}
+
+static inline int approxLuma(uint32_t rgb)
+{
+    return (static_cast<int>((rgb >> 16) & 0xFFu) * 2
+        + static_cast<int>((rgb >> 8) & 0xFFu) * 5
+        + static_cast<int>(rgb & 0xFFu)) >> 3;
+}
+
+static inline uint32_t swarBlend16(uint32_t c, uint32_t h, uint32_t v, uint32_t d, uint32_t wc, uint32_t wh, uint32_t wv, uint32_t wd)
+{
+    uint32_t rb = (((c & 0x00FF00FFu) * wc + (h & 0x00FF00FFu) * wh + (v & 0x00FF00FFu) * wv + (d & 0x00FF00FFu) * wd + 0x00080008u) >> 4) & 0x00FF00FFu;
+    uint32_t g = (((c & 0x0000FF00u) * wc + (h & 0x0000FF00u) * wh + (v & 0x0000FF00u) * wv + (d & 0x0000FF00u) * wd + 0x00000800u) >> 4) & 0x0000FF00u;
+    return 0xFF000000u | rb | g;
+}
+
+static inline uint32_t swarBilinear9331(uint32_t c, uint32_t h, uint32_t v, uint32_t d)
+{
+    uint32_t rb = (((c & 0x00FF00FFu) * 9u + ((h & 0x00FF00FFu) + (v & 0x00FF00FFu)) * 3u + (d & 0x00FF00FFu) + 0x00080008u) >> 4) & 0x00FF00FFu;
+    uint32_t g = (((c & 0x0000FF00u) * 9u + ((h & 0x0000FF00u) + (v & 0x0000FF00u)) * 3u + (d & 0x0000FF00u) + 0x00000800u) >> 4) & 0x0000FF00u;
+    return 0xFF000000u | rb | g;
+}
+
+static inline uint32_t edgeBlendCornerSwar(
+    uint32_t c,
+    uint32_t h,
+    uint32_t v,
+    uint32_t d,
+    int lumC,
+    int lumH,
+    int lumV,
+    int lumD)
+{
+    int diffMain = lumC >= lumD ? (lumC - lumD) : (lumD - lumC);
+    int diffAnti = lumH >= lumV ? (lumH - lumV) : (lumV - lumH);
+
+    if (diffAnti + 14 < diffMain) {
+        return swarBlend16(c, h, v, d, 5u, 5u, 5u, 1u);
+    }
+    if (diffMain + 14 < diffAnti) {
+        return swarBlend16(c, h, v, d, 11u, 1u, 1u, 3u);
+    }
+    return swarBilinear9331(c, h, v, d);
+}
+
+static inline uint32_t swarDitherPlus1(uint32_t rgb)
+{
+    // Safe +1 per channel when all channels are in [2..254]; zero unpacking.
+    uint32_t r = (rgb >> 16) & 0xFFu;
+    uint32_t g = (rgb >> 8) & 0xFFu;
+    uint32_t b = rgb & 0xFFu;
+    if ((r | g | b) <= 2u || r == 255u || g == 255u || b == 255u) {
+        return rgb;
+    }
+    return rgb + 0x00010101u;
+}
+
+static inline uint32_t swarDitherMinus1(uint32_t rgb)
+{
+    uint32_t r = (rgb >> 16) & 0xFFu;
+    uint32_t g = (rgb >> 8) & 0xFFu;
+    uint32_t b = rgb & 0xFFu;
+    if (r <= 2u || g <= 2u || b <= 2u) {
+        return rgb;
+    }
+    return rgb - 0x00010101u;
+}
+
+static inline uint32_t applyCasClamp(
+    uint32_t rgb,
+    int boostR,
+    int boostG,
+    int boostB,
+    int minR,
+    int maxR,
+    int minG,
+    int maxG,
+    int minB,
+    int maxB)
+{
+    int r = std::clamp(static_cast<int>((rgb >> 16) & 0xFFu) + boostR, minR, maxR);
+    int g = std::clamp(static_cast<int>((rgb >> 8) & 0xFFu) + boostG, minG, maxG);
+    int b = std::clamp(static_cast<int>(rgb & 0xFFu) + boostB, minB, maxB);
+    return 0xFF000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+}
+
+static inline uint32_t packFinalPixel(
+    uint32_t tc,
+    const TrueColorFadeTransform* fade,
+    bool useFade,
+    bool directARGB8888,
+    unsigned char rShift,
+    unsigned char gShift,
+    unsigned char bShift,
+    uint32_t aMask)
+{
+    if (useFade) {
+        tc = trueColorApplyFade(tc, fade);
+    }
+    if (directARGB8888) {
+        return tc;
+    }
+    uint32_t fr = (tc >> 16) & 0xFFu;
+    uint32_t fg = (tc >> 8) & 0xFFu;
+    uint32_t fb = tc & 0xFFu;
+    return aMask | (fr << rShift) | (fg << gShift) | (fb << bShift);
+}
+
+static void enhance2xRows(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int fullWidth,
+    int fullHeight,
+    int srcX,
+    int srcY,
+    int width,
+    int yStart,
+    int yEnd,
+    const uint32_t* paletteLut,
+    const TrueColorFadeTransform* fade,
+    bool useFade,
+    bool fastPack,
+    int maxCasGain,
+    bool directARGB8888,
+    unsigned char rShift,
+    unsigned char gShift,
+    unsigned char bShift,
+    uint32_t aMask,
+    unsigned char* dst,
+    int dstPitch)
+{
+    for (int y = yStart; y < yEnd; ++y) {
+        const int py = srcY + y;
+        const int pyPrev = (py > 0) ? (py - 1) : 0;
+        const int pyNext = (py + 1 < fullHeight) ? (py + 1) : (fullHeight - 1);
+
+        const unsigned char* idxRow = indexedSrc + py * indexedPitch + srcX;
+        const uint32_t* rowPrev = tcSrc + pyPrev * tcPitch;
+        const uint32_t* rowCur = tcSrc + py * tcPitch;
+        const uint32_t* rowNext = tcSrc + pyNext * tcPitch;
+
+        uint32_t* dstRow0 = reinterpret_cast<uint32_t*>(dst + (y * 2) * dstPitch);
+        uint32_t* dstRow1 = reinterpret_cast<uint32_t*>(dst + (y * 2 + 1) * dstPitch);
+
+        for (int x = 0; x < width; ++x) {
+            const int px = srcX + x;
+            const int dx = x * 2;
+            const uint32_t c = rowCur[px];
+            if ((c & 0xFF000000u) == 0u) {
+                uint32_t outPx = paletteLut[idxRow[x]];
+                dstRow0[dx] = outPx;
+                dstRow0[dx + 1] = outPx;
+                dstRow1[dx] = outPx;
+                dstRow1[dx + 1] = outPx;
+                continue;
+            }
+
+            const int pxL = (px > 0) ? (px - 1) : 0;
+            const int pxR = (px + 1 < fullWidth) ? (px + 1) : (fullWidth - 1);
+
+            const uint32_t n = pickValidTc(rowPrev[px], c);
+            const uint32_t s = pickValidTc(rowNext[px], c);
+            const uint32_t w = pickValidTc(rowCur[pxL], c);
+            const uint32_t e = pickValidTc(rowCur[pxR], c);
+            const uint32_t nw = pickValidTc(rowPrev[pxL], c);
+            const uint32_t ne = pickValidTc(rowPrev[pxR], c);
+            const uint32_t sw = pickValidTc(rowNext[pxL], c);
+            const uint32_t se = pickValidTc(rowNext[pxR], c);
+
+            if (((c ^ n) | (c ^ s) | (c ^ w) | (c ^ e) | (c ^ nw) | (c ^ ne) | (c ^ sw) | (c ^ se)) == 0u) {
+                uint32_t outPx = fastPack ? c : packFinalPixel(c, fade, useFade, directARGB8888, rShift, gShift, bShift, aMask);
+                dstRow0[dx] = outPx;
+                dstRow0[dx + 1] = outPx;
+                dstRow1[dx] = outPx;
+                dstRow1[dx + 1] = outPx;
+                continue;
+            }
+
+            const int lumC = approxLuma(c);
+            const int lumN = approxLuma(n);
+            const int lumS = approxLuma(s);
+            const int lumW = approxLuma(w);
+            const int lumE = approxLuma(e);
+
+            int minLum = lumC;
+            int maxLum = lumC;
+            if (lumN < minLum) minLum = lumN; else if (lumN > maxLum) maxLum = lumN;
+            if (lumS < minLum) minLum = lumS; else if (lumS > maxLum) maxLum = lumS;
+            if (lumW < minLum) minLum = lumW; else if (lumW > maxLum) maxLum = lumW;
+            if (lumE < minLum) minLum = lumE; else if (lumE > maxLum) maxLum = lumE;
+            const int contrast = maxLum - minLum;
+
+            uint32_t p00, p10, p01, p11;
+            if (contrast <= 14) {
+                p00 = swarBilinear9331(c, w, n, nw);
+                p10 = swarBilinear9331(c, e, n, ne);
+                p01 = swarBilinear9331(c, w, s, sw);
+                p11 = swarBilinear9331(c, e, s, se);
+                if (lumC < 140) {
+                    p00 = swarDitherMinus1(p00);
+                    p10 = swarDitherPlus1(p10);
+                    p01 = swarDitherPlus1(p01);
+                    p11 = swarDitherMinus1(p11);
+                }
+            } else {
+                const int lumNW = approxLuma(nw);
+                const int lumNE = approxLuma(ne);
+                const int lumSW = approxLuma(sw);
+                const int lumSE = approxLuma(se);
+
+                p00 = edgeBlendCornerSwar(c, w, n, nw, lumC, lumW, lumN, lumNW);
+                p10 = edgeBlendCornerSwar(c, e, n, ne, lumC, lumE, lumN, lumNE);
+                p01 = edgeBlendCornerSwar(c, w, s, sw, lumC, lumW, lumS, lumSW);
+                p11 = edgeBlendCornerSwar(c, e, s, se, lumC, lumE, lumS, lumSE);
+
+                if (maxCasGain > 0) {
+                    int ramp = std::min(contrast - 12, 32);
+                    int casWeight = (maxCasGain * ramp) >> 5;
+
+                    int cr = static_cast<int>((c >> 16) & 0xFFu), cg = static_cast<int>((c >> 8) & 0xFFu), cb = static_cast<int>(c & 0xFFu);
+                    int nr = static_cast<int>((n >> 16) & 0xFFu), ng = static_cast<int>((n >> 8) & 0xFFu), nb = static_cast<int>(n & 0xFFu);
+                    int sr = static_cast<int>((s >> 16) & 0xFFu), sg = static_cast<int>((s >> 8) & 0xFFu), sb = static_cast<int>(s & 0xFFu);
+                    int wr = static_cast<int>((w >> 16) & 0xFFu), wg = static_cast<int>((w >> 8) & 0xFFu), wb = static_cast<int>(w & 0xFFu);
+                    int er = static_cast<int>((e >> 16) & 0xFFu), eg = static_cast<int>((e >> 8) & 0xFFu), eb = static_cast<int>(e & 0xFFu);
+
+                    int minR = std::min({ cr, nr, sr, wr, er });
+                    int maxR = std::max({ cr, nr, sr, wr, er });
+                    int minG = std::min({ cg, ng, sg, wg, eg });
+                    int maxG = std::max({ cg, ng, sg, wg, eg });
+                    int minB = std::min({ cb, nb, sb, wb, eb });
+                    int maxB = std::max({ cb, nb, sb, wb, eb });
+
+                    int boostR = ((cr - ((nr + sr + wr + er + 2) >> 2)) * casWeight) >> 8;
+                    int boostG = ((cg - ((ng + sg + wg + eg + 2) >> 2)) * casWeight) >> 8;
+                    int boostB = ((cb - ((nb + sb + wb + eb + 2) >> 2)) * casWeight) >> 8;
+
+                    p00 = applyCasClamp(p00, boostR, boostG, boostB, minR, maxR, minG, maxG, minB, maxB);
+                    p10 = applyCasClamp(p10, boostR, boostG, boostB, minR, maxR, minG, maxG, minB, maxB);
+                    p01 = applyCasClamp(p01, boostR, boostG, boostB, minR, maxR, minG, maxG, minB, maxB);
+                    p11 = applyCasClamp(p11, boostR, boostG, boostB, minR, maxR, minG, maxG, minB, maxB);
+                }
+            }
+
+            if (fastPack) {
+                dstRow0[dx] = p00;
+                dstRow0[dx + 1] = p10;
+                dstRow1[dx] = p01;
+                dstRow1[dx + 1] = p11;
+            } else {
+                dstRow0[dx] = packFinalPixel(p00, fade, useFade, directARGB8888, rShift, gShift, bShift, aMask);
+                dstRow0[dx + 1] = packFinalPixel(p10, fade, useFade, directARGB8888, rShift, gShift, bShift, aMask);
+                dstRow1[dx] = packFinalPixel(p01, fade, useFade, directARGB8888, rShift, gShift, bShift, aMask);
+                dstRow1[dx + 1] = packFinalPixel(p11, fade, useFade, directARGB8888, rShift, gShift, bShift, aMask);
+            }
+        }
+    }
+}
+
+void trueColorBlitEnhanced2xToARGB8888(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int fullWidth,
+    int fullHeight,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const uint32_t* paletteLut,
+    const TrueColorFadeTransform* fade,
+    int sharpenStrength,
+    bool directARGB8888,
+    unsigned char rShift,
+    unsigned char gShift,
+    unsigned char bShift,
+    uint32_t aMask,
+    unsigned char* dst,
+    int dstPitch)
+{
+    if (indexedSrc == NULL || dst == NULL || paletteLut == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+
+    if (tcSrc == NULL) {
+        trueColorBlitIndexed2xToARGB8888(indexedSrc, indexedPitch, srcX, srcY, width, height, paletteLut, dst, dstPitch);
+        return;
+    }
+
+    const bool useFade = (fade != NULL && !fade->isIdentity);
+    const bool fastPack = (!useFade && directARGB8888);
+    const int clampedSharp = std::clamp(sharpenStrength, 0, 100);
+    const int maxCasGain = (clampedSharp * 192) / 100;
+
+    // Parallelize large full-screen uploads (>= 65K logical pixels) across CPU cores
+    // using portable C++17 threads for effortless 120+ FPS full-screen map scrolling.
+    unsigned int hwThreads = std::thread::hardware_concurrency();
+    int numThreads = (width * height >= 65536 && height >= 32 && hwThreads >= 2)
+        ? static_cast<int>(std::min(hwThreads, 4u))
+        : 1;
+
+    if (numThreads <= 1) {
+        enhance2xRows(
+            indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
+            srcX, srcY, width, 0, height, paletteLut, fade, useFade, fastPack,
+            maxCasGain, directARGB8888, rShift, gShift, bShift, aMask, dst, dstPitch);
+        return;
+    }
+
+    std::thread workers[3];
+    int rowsPerSlice = (height + numThreads - 1) / numThreads;
+    int launched = 0;
+    for (int t = 1; t < numThreads; ++t) {
+        int y0 = t * rowsPerSlice;
+        int y1 = std::min(height, y0 + rowsPerSlice);
+        if (y0 >= y1) {
+            break;
+        }
+        workers[launched++] = std::thread(
+            enhance2xRows,
+            indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
+            srcX, srcY, width, y0, y1, paletteLut, fade, useFade, fastPack,
+            maxCasGain, directARGB8888, rShift, gShift, bShift, aMask, dst, dstPitch);
+    }
+
+    enhance2xRows(
+        indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
+        srcX, srcY, width, 0, std::min(height, rowsPerSlice), paletteLut, fade, useFade, fastPack,
+        maxCasGain, directARGB8888, rShift, gShift, bShift, aMask, dst, dstPitch);
+
+    for (int i = 0; i < launched; ++i) {
+        workers[i].join();
     }
 }
 

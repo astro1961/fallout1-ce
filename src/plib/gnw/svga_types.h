@@ -31,6 +31,8 @@ typedef struct VideoOptions {
     VideoScaleFilter scaleFilter = VIDEO_SCALE_FILTER_SHARP;
     bool trueColorLighting = true;
     bool hdTextures = true;
+    bool detailEnhance = true;
+    int sharpenStrength = 50;
     char renderer[32] = "";
 } VideoOptions;
 

@@ -102,6 +102,47 @@ void trueColorBlitToARGB8888(
     unsigned char* dst,
     int dstPitch);
 
+// Crisp 2x pixel-doubling upload for 8-bit UI screens (no map TrueColor active).
+void trueColorBlitIndexed2xToARGB8888(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const uint32_t* paletteLut,
+    unsigned char* dst,
+    int dstPitch);
+
+// 2x Super-Resolution TrueColor compositor:
+// - Map TrueColor pixels (tc != 0): Edge-directed 2x interpolation (eliminates
+//   pixelated shadow/penumbra gradients and diagonal jaggies) + halo-free
+//   Contrast-Adaptive Sharpening (CAS, strength 0..100, disabled in smooth
+//   low-contrast shadows) + subtle sub-pixel anti-banding dither.
+// - UI / text / outlines / cursor / emissive pixels (tc == 0): exact crisp 2x2
+//   copy from paletteLut with zero color bleed from neighboring map pixels.
+void trueColorBlitEnhanced2xToARGB8888(
+    const unsigned char* indexedSrc,
+    int indexedPitch,
+    const uint32_t* tcSrc,
+    int tcPitch,
+    int fullWidth,
+    int fullHeight,
+    int srcX,
+    int srcY,
+    int width,
+    int height,
+    const uint32_t* paletteLut,
+    const TrueColorFadeTransform* fade,
+    int sharpenStrength,
+    bool directARGB8888,
+    unsigned char rShift,
+    unsigned char gShift,
+    unsigned char bShift,
+    uint32_t aMask,
+    unsigned char* dst,
+    int dstPitch);
+
 } // namespace fallout
 
 #endif /* FALLOUT_PLIB_GNW_TRUECOLOR_H_ */

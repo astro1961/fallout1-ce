@@ -48,6 +48,9 @@ static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
 static int gRequestedFpsLimit = 60;
 static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
+static bool gDetailEnhanceEnabled = true;
+static int gSharpenStrength = 50;
+static int gTextureScale = 1;
 
 static constexpr int kMaxPresentationCropDepth = 8;
 static SDL_Rect gCropStack[kMaxPresentationCropDepth];
@@ -616,6 +619,8 @@ bool svga_init(VideoOptions* video_options)
     gVsyncEnabled = video_options->vsync;
     gRequestedFpsLimit = video_options->fpsLimit > 0 ? video_options->fpsLimit : 0;
     gScaleFilter = video_options->scaleFilter;
+    gDetailEnhanceEnabled = video_options->detailEnhance;
+    gSharpenStrength = std::clamp(video_options->sharpenStrength, 0, 100);
     trueColorSetEnabled(video_options->trueColorLighting);
     hdTexturesSetEnabled(video_options->hdTextures);
     gCropStackDepth = 0;
@@ -942,15 +947,36 @@ static bool createRenderer(int width, int height)
         sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));
     }
 
-    // Use 32-bit ARGB8888 streaming texture to decouple classic 8-bit surface upload
-    // from GPU presentation and prepare the compositor for future 32-bit HD textures.
-    gSdlTexture = SDL_CreateTexture(gSdlRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    // Use 2x high-resolution ARGB8888 streaming texture when detail enhancement
+    // is enabled so map shadows/penumbras and edge-aware CAS render at 2x sub-pixel
+    // precision while UI/fonts stay razor-sharp.
+    gTextureScale = (gDetailEnhanceEnabled
+        && trueColorIsEnabled()
+        && gScaleFilter != VIDEO_SCALE_FILTER_NEAREST
+        && gScaleFilter != VIDEO_SCALE_FILTER_INTEGER
+        && width * 2 <= gMaxTextureWidth
+        && height * 2 <= gMaxTextureHeight)
+        ? 2
+        : 1;
+
+    gSdlTexture = SDL_CreateTexture(
+        gSdlRenderer,
+        SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING,
+        width * gTextureScale,
+        height * gTextureScale);
+    if (gSdlTexture == NULL && gTextureScale == 2) {
+        gTextureScale = 1;
+        gSdlTexture = SDL_CreateTexture(gSdlRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    }
     if (gSdlTexture == NULL) {
         return false;
     }
 
 #if SDL_VERSION_ATLEAST(2, 0, 12)
-    SDL_ScaleMode mode = (gScaleFilter == VIDEO_SCALE_FILTER_LINEAR) ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
+    SDL_ScaleMode mode = (gTextureScale == 2 || gScaleFilter == VIDEO_SCALE_FILTER_LINEAR)
+        ? SDL_ScaleModeLinear
+        : SDL_ScaleModeNearest;
     SDL_SetTextureScaleMode(gSdlTexture, mode);
 #endif
 
@@ -1005,22 +1031,84 @@ static void uploadDirtyRect()
         return;
     }
 
+    int screenW = screenGetWidth();
+    int screenH = screenGetHeight();
+
     SDL_Rect rect;
     rect.x = gDirtyRect.x;
     rect.y = gDirtyRect.y;
     rect.w = gDirtyRect.w;
     rect.h = gDirtyRect.h;
 
+    if (gTextureScale == 2) {
+        // Expand dirty rect by 1 logical pixel on each side so the 3x3 edge-aware
+        // CAS kernel never leaves seams along incremental update boundaries.
+        int x1 = std::max(0, rect.x - 1);
+        int y1 = std::max(0, rect.y - 1);
+        int x2 = std::min(screenW, rect.x + rect.w + 1);
+        int y2 = std::min(screenH, rect.y + rect.h + 1);
+        rect.x = x1;
+        rect.y = y1;
+        rect.w = x2 - x1;
+        rect.h = y2 - y1;
+        if (rect.w <= 0 || rect.h <= 0) {
+            svgaDirtyRectReset(&gDirtyRect);
+            return;
+        }
+    }
+
+    SDL_Rect lockRect;
+    lockRect.x = rect.x * gTextureScale;
+    lockRect.y = rect.y * gTextureScale;
+    lockRect.w = rect.w * gTextureScale;
+    lockRect.h = rect.h * gTextureScale;
+
     void* dstPixels = NULL;
     int dstPitch = 0;
-    if (SDL_LockTexture(gSdlTexture, &rect, &dstPixels, &dstPitch) == 0) {
+    if (SDL_LockTexture(gSdlTexture, &lockRect, &dstPixels, &dstPitch) == 0) {
         const uint32_t* tcPixels = (trueColorIsEnabled() && trueColorScreenHasPixels()) ? trueColorScreenGetPixels() : NULL;
-        if (tcPixels != NULL && gTexturePixelFormat != NULL) {
-            bool directARGB8888 =
-                (gTexturePixelFormat->Rshift == 16
-                    && gTexturePixelFormat->Gshift == 8
-                    && gTexturePixelFormat->Bshift == 0
-                    && gTexturePixelFormat->Amask == 0xFF000000u);
+        const bool directARGB8888 = (gTexturePixelFormat != NULL
+            && gTexturePixelFormat->Rshift == 16
+            && gTexturePixelFormat->Gshift == 8
+            && gTexturePixelFormat->Bshift == 0
+            && gTexturePixelFormat->Amask == 0xFF000000u);
+
+        if (gTextureScale == 2) {
+            if (tcPixels != NULL && gTexturePixelFormat != NULL) {
+                trueColorBlitEnhanced2xToARGB8888(
+                    static_cast<const unsigned char*>(gSdlSurface->pixels),
+                    gSdlSurface->pitch,
+                    tcPixels,
+                    trueColorScreenGetPitch(),
+                    screenW,
+                    screenH,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    gPaletteLut,
+                    &gFadeTransform,
+                    gSharpenStrength,
+                    directARGB8888,
+                    gTexturePixelFormat->Rshift,
+                    gTexturePixelFormat->Gshift,
+                    gTexturePixelFormat->Bshift,
+                    gTexturePixelFormat->Amask,
+                    static_cast<unsigned char*>(dstPixels),
+                    dstPitch);
+            } else {
+                trueColorBlitIndexed2xToARGB8888(
+                    static_cast<const unsigned char*>(gSdlSurface->pixels),
+                    gSdlSurface->pitch,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    gPaletteLut,
+                    static_cast<unsigned char*>(dstPixels),
+                    dstPitch);
+            }
+        } else if (tcPixels != NULL && gTexturePixelFormat != NULL) {
             trueColorBlitToARGB8888(
                 static_cast<const unsigned char*>(gSdlSurface->pixels),
                 gSdlSurface->pitch,
@@ -1066,10 +1154,24 @@ static void uploadDirtyRect()
             for (int py = y1; py < y2; ++py) {
                 const unsigned char* surfRow = surfacePixels + py * gSdlSurface->pitch;
                 const unsigned char* refRow = backdrop->refIndexed.data() + static_cast<size_t>(py - backdrop->logicalY) * static_cast<size_t>(backdrop->logicalW);
-                uint32_t* dstRow = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(dstPixels) + (py - rect.y) * dstPitch);
-                for (int px = x1; px < x2; ++px) {
-                    if (surfRow[px] == refRow[px - backdrop->logicalX]) {
-                        dstRow[px - rect.x] &= alphaClearMask;
+                if (gTextureScale == 2) {
+                    uint32_t* dstRow0 = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(dstPixels) + ((py - rect.y) * 2) * dstPitch);
+                    uint32_t* dstRow1 = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(dstPixels) + ((py - rect.y) * 2 + 1) * dstPitch);
+                    for (int px = x1; px < x2; ++px) {
+                        if (surfRow[px] == refRow[px - backdrop->logicalX]) {
+                            int dx = (px - rect.x) * 2;
+                            dstRow0[dx] &= alphaClearMask;
+                            dstRow0[dx + 1] &= alphaClearMask;
+                            dstRow1[dx] &= alphaClearMask;
+                            dstRow1[dx + 1] &= alphaClearMask;
+                        }
+                    }
+                } else {
+                    uint32_t* dstRow = reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(dstPixels) + (py - rect.y) * dstPitch);
+                    for (int px = x1; px < x2; ++px) {
+                        if (surfRow[px] == refRow[px - backdrop->logicalX]) {
+                            dstRow[px - rect.x] &= alphaClearMask;
+                        }
                     }
                 }
             }
@@ -1140,7 +1242,13 @@ void renderPresent()
     const bool blendOverlay = (hdTex != NULL && backdrop != NULL && !backdrop->refIndexed.empty());
     SDL_SetTextureBlendMode(gSdlTexture, blendOverlay ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
 
-    if (layout.usePrescale && gRendererSupportsTarget) {
+    SDL_Rect texSrcRect;
+    texSrcRect.x = srcRect.x * gTextureScale;
+    texSrcRect.y = srcRect.y * gTextureScale;
+    texSrcRect.w = srcRect.w * gTextureScale;
+    texSrcRect.h = srcRect.h * gTextureScale;
+
+    if (gTextureScale == 1 && layout.usePrescale && gRendererSupportsTarget) {
         int targetW = srcRect.w * layout.prescaleFactor;
         int targetH = srcRect.h * layout.prescaleFactor;
         ensurePrescaleTexture(targetW, targetH);
@@ -1154,7 +1262,7 @@ void renderPresent()
                 SDL_RenderClear(gSdlRenderer);
                 SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 255);
             }
-            SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, NULL);
+            SDL_RenderCopy(gSdlRenderer, gSdlTexture, &texSrcRect, NULL);
             SDL_SetRenderTarget(gSdlRenderer, NULL);
 
             // Pass 2: smooth aspect-preserving linear fit to physical output (over HD backdrop if active).
@@ -1172,7 +1280,7 @@ void renderPresent()
     if (blendOverlay) {
         SDL_RenderCopy(gSdlRenderer, hdTex, NULL, &hdDestRect);
     }
-    SDL_RenderCopy(gSdlRenderer, gSdlTexture, &srcRect, &layout.destRect);
+    SDL_RenderCopy(gSdlRenderer, gSdlTexture, &texSrcRect, &layout.destRect);
     SDL_RenderPresent(gSdlRenderer);
 }
 
