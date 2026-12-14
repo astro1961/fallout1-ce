@@ -551,6 +551,49 @@ static void testColoredLightingShadowsAndBloom()
     trueColorMapExit();
 }
 
+static void testPersistentEnhance2xWorkerPool()
+{
+    // >= 65536 logical pixels triggers the persistent multi-threaded 2x worker pool.
+    const int W = 320;
+    const int H = 220;
+    std::vector<unsigned char> idx(W * H, 10);
+    std::vector<uint32_t> tc(W * H, 0);
+    uint32_t lut[256];
+    for (int i = 0; i < 256; ++i) {
+        lut[i] = 0xFF000000u | (static_cast<uint32_t>(i) << 16) | (static_cast<uint32_t>(i) << 8) | static_cast<uint32_t>(i);
+    }
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            unsigned char r = static_cast<unsigned char>((x * 255) / W);
+            unsigned char g = static_cast<unsigned char>((y * 255) / H);
+            unsigned char b = static_cast<unsigned char>((x + y) & 0xFF);
+            tc[y * W + x] = 0xFF000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+        }
+    }
+
+    std::vector<uint32_t> outA((W * 2) * (H * 2), 0);
+    std::vector<uint32_t> outB((W * 2) * (H * 2), 0);
+    TrueColorFadeTransform id;
+
+    for (int iter = 0; iter < 5; ++iter) {
+        trueColorBlitEnhanced2xToARGB8888(
+            idx.data(), W, tc.data(), W, W, H, 0, 0, W, H, lut, &id, 50,
+            true, 16, 8, 0, 0xFF000000u,
+            reinterpret_cast<unsigned char*>(iter == 0 ? outA.data() : outB.data()), W * 2 * 4);
+    }
+    assert(outA == outB);
+
+    // Clean shutdown and automatic lazy restart must stay deterministic and leak-free.
+    trueColorShutdownWorkers();
+    std::fill(outB.begin(), outB.end(), 0u);
+    trueColorBlitEnhanced2xToARGB8888(
+        idx.data(), W, tc.data(), W, W, H, 0, 0, W, H, lut, &id, 50,
+        true, 16, 8, 0, 0xFF000000u,
+        reinterpret_cast<unsigned char*>(outB.data()), W * 2 * 4);
+    assert(outA == outB);
+    trueColorShutdownWorkers();
+}
+
 } // namespace
 } // namespace fallout
 
@@ -563,6 +606,7 @@ int main()
     fallout::testHdTextureManagerDiscoveryAndBlit();
     fallout::testEnhanced2xUpscalerAndAntiBanding();
     fallout::testColoredLightingShadowsAndBloom();
+    fallout::testPersistentEnhance2xWorkerPool();
     printf("truecolor_hd_test passed!\n");
     return 0;
 }

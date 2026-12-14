@@ -1215,10 +1215,12 @@ void GNW95_process_message()
         case SDL_WINDOWEVENT:
             switch (e.window.event) {
             case SDL_WINDOWEVENT_EXPOSED:
+                screenForcePresent();
                 win_refresh_all(&scr_size);
                 break;
             case SDL_WINDOWEVENT_SIZE_CHANGED:
                 handleWindowSizeChanged();
+                screenForcePresent();
                 win_refresh_all(&scr_size);
                 break;
             case SDL_WINDOWEVENT_ENTER:
@@ -1232,6 +1234,7 @@ void GNW95_process_message()
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 GNW95_isActive = true;
+                screenForcePresent();
                 win_refresh_all(&scr_size);
                 audioEngineResume();
                 if (gSdlWindow != NULL && (SDL_GetWindowFlags(gSdlWindow) & SDL_WINDOW_MOUSE_FOCUS) != 0) {
@@ -1340,7 +1343,8 @@ void GNW95_lost_focus()
 
 static void idleImpl()
 {
-    SDL_Delay(125);
+    // Sleep deeply while unfocused, waking immediately when the user switches back.
+    SDL_WaitEventTimeout(NULL, 250);
 }
 
 void beginTextInput()

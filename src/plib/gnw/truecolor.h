@@ -93,6 +93,7 @@ void trueColorMapApplyEmissiveBloom(
 // Screen-space parallel 32-bit TrueColor framebuffer (mirrors gSdlSurface).
 bool trueColorScreenInit(int width, int height);
 void trueColorScreenExit();
+void trueColorShutdownWorkers();
 bool trueColorScreenHasPixels();
 uint32_t* trueColorScreenGetPixels();
 int trueColorScreenGetWidth();

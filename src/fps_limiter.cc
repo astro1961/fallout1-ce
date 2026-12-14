@@ -46,8 +46,8 @@ void FpsLimiter::throttle() const
         return;
     }
 
-    // Sleep until ~1.5 ms before the deadline, then yield briefly for sub-ms pacing.
-    const uint64_t spinMargin = (_frequency * 3) / 2000;
+    // Sleep until ~0.5 ms before the deadline to minimize laptop CPU spin-wait burn.
+    const uint64_t spinMargin = _frequency / 2000;
     while (now < deadline) {
         const uint64_t remaining = deadline - now;
         if (remaining > spinMargin) {

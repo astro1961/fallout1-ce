@@ -242,6 +242,27 @@ static void testCropStack()
     assert(bounds.ulx == 0 && bounds.uly == 0 && bounds.lrx == 799 && bounds.lry == 499);
 }
 
+static void testPaletteDirtyBoundsScan()
+{
+    const int W = 64;
+    const int H = 48;
+    std::vector<unsigned char> buf(W * H, 12);
+    unsigned char changedLut[256] = { 0 };
+    changedLut[254] = 1; // bobber_red
+
+    int x = -1, y = -1, w = -1, h = -1;
+    // No pixel uses index 254 -> returns false (zero dirty work!).
+    assert(!svgaFindChangedPaletteBounds(buf.data(), W, W, H, changedLut, 254, 254, &x, &y, &w, &h));
+
+    // Place two small campfire pixels using indices 240 and 245.
+    changedLut[240] = 1;
+    changedLut[245] = 1;
+    buf[10 * W + 15] = 240;
+    buf[18 * W + 29] = 245;
+    assert(svgaFindChangedPaletteBounds(buf.data(), W, W, H, changedLut, 240, 254, &x, &y, &w, &h));
+    assert(x == 15 && y == 10 && w == 15 && h == 9);
+}
+
 int main()
 {
     testDirtyRectTracking();
@@ -251,5 +272,6 @@ int main()
     testResolutionAndAutoScale();
     testSharpPresentLayout();
     testCropStack();
+    testPaletteDirtyBoundsScan();
     return 0;
 }

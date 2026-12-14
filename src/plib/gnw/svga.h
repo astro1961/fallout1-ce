@@ -37,6 +37,18 @@ extern FpsLimiter sharedFpsLimiter;
 void svgaDirtyRectReset(SvgaDirtyRect* state);
 void svgaDirtyRectAdd(SvgaDirtyRect* state, int x, int y, int w, int h, int maxW, int maxH);
 void svgaDirtyRectMarkFull(SvgaDirtyRect* state, int maxW, int maxH);
+bool svgaFindChangedPaletteBounds(
+    const unsigned char* pixels,
+    int pitch,
+    int width,
+    int height,
+    const unsigned char changedLut[256],
+    unsigned char minChangedIdx,
+    unsigned char maxChangedIdx,
+    int* outX,
+    int* outY,
+    int* outW,
+    int* outH);
 void svgaBlitIndexedTo32(const unsigned char* src, int srcPitch, int srcX, int srcY, int width, int height, const uint32_t* paletteLut, unsigned char* dst, int dstPitch);
 Uint8 svgaExpandVgaChannel(unsigned char value6Bit);
 int svgaComputeAutoScale(int targetW, int targetH);
@@ -64,6 +76,7 @@ void screenSetPresentationCrop(int x, int y, int width, int height);
 void screenClearPresentationCrop();
 void screenMarkDirtyRect(int x, int y, int width, int height);
 void screenMarkFullDirty();
+void screenForcePresent();
 const unsigned char* screenGetActivePaletteRgb();
 void handleWindowSizeChanged();
 void renderPresent();

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <stdlib.h>
 #include <string.h>
 #include <thread>
@@ -966,6 +968,7 @@ bool trueColorScreenInit(int width, int height)
 
 void trueColorScreenExit()
 {
+    trueColorShutdownWorkers();
     if (gScreenPixels != NULL) {
         free(gScreenPixels);
         gScreenPixels = NULL;
@@ -1457,6 +1460,184 @@ static void enhance2xRows(
     }
 }
 
+namespace {
+
+struct Enhance2xJob {
+    const unsigned char* indexedSrc = NULL;
+    int indexedPitch = 0;
+    const uint32_t* tcSrc = NULL;
+    int tcPitch = 0;
+    int fullWidth = 0;
+    int fullHeight = 0;
+    int srcX = 0;
+    int srcY = 0;
+    int width = 0;
+    int height = 0;
+    int totalSlices = 1;
+    const uint32_t* paletteLut = NULL;
+    const TrueColorFadeTransform* fade = NULL;
+    bool useFade = false;
+    bool fastPack = false;
+    int maxCasGain = 0;
+    bool directARGB8888 = true;
+    unsigned char rShift = 16;
+    unsigned char gShift = 8;
+    unsigned char bShift = 0;
+    uint32_t aMask = 0xFF000000u;
+    unsigned char* dst = NULL;
+    int dstPitch = 0;
+};
+
+// Persistent low-power worker pool for 2x detail enhancement.
+// Avoids creating/destroying OS threads on every full-screen frame while sleeping at 0% CPU when idle.
+class Enhance2xWorkerPool {
+public:
+    ~Enhance2xWorkerPool()
+    {
+        shutdown();
+    }
+
+    void run(const Enhance2xJob& job)
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        ensureStartedLocked();
+        int workerCount = static_cast<int>(_workers.size());
+        if (workerCount <= 0) {
+            lock.unlock();
+            enhance2xRows(
+                job.indexedSrc, job.indexedPitch, job.tcSrc, job.tcPitch,
+                job.fullWidth, job.fullHeight, job.srcX, job.srcY, job.width,
+                0, job.height, job.paletteLut, job.fade, job.useFade, job.fastPack,
+                job.maxCasGain, job.directARGB8888, job.rShift, job.gShift, job.bShift,
+                job.aMask, job.dst, job.dstPitch);
+            return;
+        }
+
+        _job = job;
+        _job.totalSlices = workerCount + 1;
+        _pendingWorkers = workerCount;
+        ++_generation;
+        lock.unlock();
+        _workCv.notify_all();
+
+        // Main thread processes slice 0 while workers process slices 1..workerCount.
+        int rowsPerSlice = (job.height + _job.totalSlices - 1) / _job.totalSlices;
+        int y1 = std::min(job.height, rowsPerSlice);
+        if (y1 > 0) {
+            enhance2xRows(
+                job.indexedSrc, job.indexedPitch, job.tcSrc, job.tcPitch,
+                job.fullWidth, job.fullHeight, job.srcX, job.srcY, job.width,
+                0, y1, job.paletteLut, job.fade, job.useFade, job.fastPack,
+                job.maxCasGain, job.directARGB8888, job.rShift, job.gShift, job.bShift,
+                job.aMask, job.dst, job.dstPitch);
+        }
+
+        lock.lock();
+        _doneCv.wait(lock, [this]() { return _pendingWorkers == 0; });
+    }
+
+    void shutdown()
+    {
+        std::vector<std::thread> toJoin;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (_workers.empty()) {
+                return;
+            }
+            _stop = true;
+            ++_generation;
+            toJoin.swap(_workers);
+        }
+        _workCv.notify_all();
+        for (std::thread& worker : toJoin) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        _stop = false;
+        _pendingWorkers = 0;
+    }
+
+private:
+    void ensureStartedLocked()
+    {
+        if (!_workers.empty() || _stop) {
+            return;
+        }
+        unsigned int hwThreads = std::thread::hardware_concurrency();
+        int desiredWorkers = (hwThreads >= 2) ? static_cast<int>(std::min(hwThreads, 4u) - 1u) : 0;
+        if (desiredWorkers <= 0) {
+            return;
+        }
+        _workers.reserve(static_cast<size_t>(desiredWorkers));
+        for (int idx = 0; idx < desiredWorkers; ++idx) {
+            int sliceIndex = idx + 1;
+            _workers.emplace_back([this, sliceIndex]() { workerLoop(sliceIndex); });
+        }
+    }
+
+    void workerLoop(int sliceIndex)
+    {
+        uint64_t seenGeneration = 0;
+        for (;;) {
+            Enhance2xJob localJob;
+            {
+                std::unique_lock<std::mutex> lock(_mutex);
+                _workCv.wait(lock, [this, seenGeneration]() {
+                    return _stop || _generation != seenGeneration;
+                });
+                if (_stop) {
+                    return;
+                }
+                seenGeneration = _generation;
+                localJob = _job;
+            }
+
+            int rowsPerSlice = (localJob.height + localJob.totalSlices - 1) / localJob.totalSlices;
+            int y0 = sliceIndex * rowsPerSlice;
+            int y1 = std::min(localJob.height, y0 + rowsPerSlice);
+            if (y0 < y1) {
+                enhance2xRows(
+                    localJob.indexedSrc, localJob.indexedPitch, localJob.tcSrc, localJob.tcPitch,
+                    localJob.fullWidth, localJob.fullHeight, localJob.srcX, localJob.srcY, localJob.width,
+                    y0, y1, localJob.paletteLut, localJob.fade, localJob.useFade, localJob.fastPack,
+                    localJob.maxCasGain, localJob.directARGB8888, localJob.rShift, localJob.gShift,
+                    localJob.bShift, localJob.aMask, localJob.dst, localJob.dstPitch);
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (--_pendingWorkers == 0) {
+                    _doneCv.notify_one();
+                }
+            }
+        }
+    }
+
+    std::mutex _mutex;
+    std::condition_variable _workCv;
+    std::condition_variable _doneCv;
+    std::vector<std::thread> _workers;
+    Enhance2xJob _job;
+    uint64_t _generation = 0;
+    int _pendingWorkers = 0;
+    bool _stop = false;
+};
+
+Enhance2xWorkerPool& getEnhance2xPool()
+{
+    static Enhance2xWorkerPool pool;
+    return pool;
+}
+
+} // namespace
+
+void trueColorShutdownWorkers()
+{
+    getEnhance2xPool().shutdown();
+}
+
 void trueColorBlitEnhanced2xToARGB8888(
     const unsigned char* indexedSrc,
     int indexedPitch,
@@ -1493,14 +1674,10 @@ void trueColorBlitEnhanced2xToARGB8888(
     const int clampedSharp = std::clamp(sharpenStrength, 0, 100);
     const int maxCasGain = (clampedSharp * 192) / 100;
 
-    // Parallelize large full-screen uploads (>= 65K logical pixels) across CPU cores
-    // using portable C++17 threads for effortless 120+ FPS full-screen map scrolling.
+    // Parallelize large full-screen uploads (>= 65K logical pixels) using persistent sleeping
+    // worker threads — zero per-frame OS thread creation overhead and 0% CPU when idle.
     unsigned int hwThreads = std::thread::hardware_concurrency();
-    int numThreads = (width * height >= 65536 && height >= 32 && hwThreads >= 2)
-        ? static_cast<int>(std::min(hwThreads, 4u))
-        : 1;
-
-    if (numThreads <= 1) {
+    if (width * height < 65536 || height < 32 || hwThreads < 2) {
         enhance2xRows(
             indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
             srcX, srcY, width, 0, height, paletteLut, fade, useFade, fastPack,
@@ -1508,30 +1685,31 @@ void trueColorBlitEnhanced2xToARGB8888(
         return;
     }
 
-    std::thread workers[3];
-    int rowsPerSlice = (height + numThreads - 1) / numThreads;
-    int launched = 0;
-    for (int t = 1; t < numThreads; ++t) {
-        int y0 = t * rowsPerSlice;
-        int y1 = std::min(height, y0 + rowsPerSlice);
-        if (y0 >= y1) {
-            break;
-        }
-        workers[launched++] = std::thread(
-            enhance2xRows,
-            indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
-            srcX, srcY, width, y0, y1, paletteLut, fade, useFade, fastPack,
-            maxCasGain, directARGB8888, rShift, gShift, bShift, aMask, dst, dstPitch);
-    }
+    Enhance2xJob job;
+    job.indexedSrc = indexedSrc;
+    job.indexedPitch = indexedPitch;
+    job.tcSrc = tcSrc;
+    job.tcPitch = tcPitch;
+    job.fullWidth = fullWidth;
+    job.fullHeight = fullHeight;
+    job.srcX = srcX;
+    job.srcY = srcY;
+    job.width = width;
+    job.height = height;
+    job.paletteLut = paletteLut;
+    job.fade = fade;
+    job.useFade = useFade;
+    job.fastPack = fastPack;
+    job.maxCasGain = maxCasGain;
+    job.directARGB8888 = directARGB8888;
+    job.rShift = rShift;
+    job.gShift = gShift;
+    job.bShift = bShift;
+    job.aMask = aMask;
+    job.dst = dst;
+    job.dstPitch = dstPitch;
 
-    enhance2xRows(
-        indexedSrc, indexedPitch, tcSrc, tcPitch, fullWidth, fullHeight,
-        srcX, srcY, width, 0, std::min(height, rowsPerSlice), paletteLut, fade, useFade, fastPack,
-        maxCasGain, directARGB8888, rShift, gShift, bShift, aMask, dst, dstPitch);
-
-    for (int i = 0; i < launched; ++i) {
-        workers[i].join();
-    }
+    getEnhance2xPool().run(job);
 }
 
 } // namespace fallout

@@ -43,6 +43,7 @@ static int gMaxTextureHeight = 4096;
 static SDL_Color gPaletteColors[256];
 static unsigned char gActivePaletteRgb[256 * 3];
 static uint32_t gPaletteLut[256];
+static bool gPaletteInitialized = false;
 static TrueColorFadeTransform gFadeTransform;
 static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
@@ -58,6 +59,11 @@ static int gCropStackDepth = 0;
 
 static int gLastOutputWidth = 0;
 static int gLastOutputHeight = 0;
+static int gForcePresentFrames = 2;
+static SDL_Rect gLastPresentedSrcRect = { 0, 0, 0, 0 };
+static const void* gLastPresentedBackdrop = NULL;
+static std::string gLastPresentedBackdropPath;
+static TrueColorFadeTransform gLastPresentedFade;
 
 // TODO: Remove once migration to update-render cycle is completed.
 FpsLimiter sharedFpsLimiter;
@@ -131,6 +137,67 @@ void svgaDirtyRectMarkFull(SvgaDirtyRect* state, int maxW, int maxH)
     state->w = maxW;
     state->h = maxH;
     state->dirty = true;
+}
+
+bool svgaFindChangedPaletteBounds(
+    const unsigned char* pixels,
+    int pitch,
+    int width,
+    int height,
+    const unsigned char changedLut[256],
+    unsigned char minChangedIdx,
+    unsigned char maxChangedIdx,
+    int* outX,
+    int* outY,
+    int* outW,
+    int* outH)
+{
+    if (pixels == NULL || changedLut == NULL || pitch <= 0 || width <= 0 || height <= 0
+        || minChangedIdx > maxChangedIdx) {
+        return false;
+    }
+
+    int minX = width;
+    int minY = height;
+    int maxX = -1;
+    int maxY = -1;
+
+    for (int y = 0; y < height; ++y) {
+        const unsigned char* row = pixels + y * pitch;
+        int rowMinX = width;
+        int rowMaxX = -1;
+        for (int x = 0; x < width; ++x) {
+            unsigned char idx = row[x];
+            if (idx >= minChangedIdx && idx <= maxChangedIdx && changedLut[idx] != 0) {
+                if (x < rowMinX) {
+                    rowMinX = x;
+                }
+                rowMaxX = x;
+            }
+        }
+        if (rowMaxX >= 0) {
+            if (y < minY) {
+                minY = y;
+            }
+            maxY = y;
+            if (rowMinX < minX) {
+                minX = rowMinX;
+            }
+            if (rowMaxX > maxX) {
+                maxX = rowMaxX;
+            }
+        }
+    }
+
+    if (maxX < minX || maxY < minY) {
+        return false;
+    }
+
+    if (outX != NULL) *outX = minX;
+    if (outY != NULL) *outY = minY;
+    if (outW != NULL) *outW = maxX - minX + 1;
+    if (outH != NULL) *outH = maxY - minY + 1;
+    return true;
 }
 
 void svgaBlitIndexedTo32(
@@ -374,6 +441,13 @@ void screenMarkFullDirty()
     svgaDirtyRectMarkFull(&gDirtyRect, screenGetWidth(), screenGetHeight());
 }
 
+void screenForcePresent()
+{
+    if (gForcePresentFrames < 2) {
+        gForcePresentFrames = 2;
+    }
+}
+
 void screenGetActiveBounds(Rect* outBounds)
 {
     if (outBounds == NULL) {
@@ -463,6 +537,67 @@ static void getActiveSourceRect(SDL_Rect* outRect)
     outRect->h = screenGetHeight();
 }
 
+static void finalizePaletteRangeUpdate(
+    int start,
+    int count,
+    const unsigned char changedLut[256],
+    bool anyChanged,
+    bool baseRangeChanged,
+    unsigned char minChanged,
+    unsigned char maxChanged)
+{
+    if (!anyChanged) {
+        return;
+    }
+
+    gPaletteInitialized = true;
+
+    if (gSdlSurface != NULL && gSdlSurface->format->palette != NULL) {
+        SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
+    }
+
+    if (baseRangeChanged) {
+        updateFadeTransformFromPalette();
+        screenMarkFullDirty();
+        return;
+    }
+
+    // Only palette-cycled emissive/animation indices (>= 229) changed.
+    // Keep gActivePaletteRgb live without refitting the 0..228 fade transform, and mark ONLY
+    // the tight screen bounding box containing changed pixels (0 work if none are on screen!).
+    for (int idx = static_cast<int>(minChanged); idx <= static_cast<int>(maxChanged); ++idx) {
+        if (changedLut[idx] != 0) {
+            gActivePaletteRgb[idx * 3] = gPaletteColors[idx].r;
+            gActivePaletteRgb[idx * 3 + 1] = gPaletteColors[idx].g;
+            gActivePaletteRgb[idx * 3 + 2] = gPaletteColors[idx].b;
+        }
+    }
+
+    if (gSdlSurface == NULL || gSdlSurface->pixels == NULL) {
+        screenMarkFullDirty();
+        return;
+    }
+
+    int bx = 0;
+    int by = 0;
+    int bw = 0;
+    int bh = 0;
+    if (svgaFindChangedPaletteBounds(
+            static_cast<const unsigned char*>(gSdlSurface->pixels),
+            gSdlSurface->pitch,
+            gSdlSurface->w,
+            gSdlSurface->h,
+            changedLut,
+            minChanged,
+            maxChanged,
+            &bx,
+            &by,
+            &bw,
+            &bh)) {
+        screenMarkDirtyRect(bx, by, bw, bh);
+    }
+}
+
 void GNW95_SetPaletteEntriesRGB888(const unsigned char* rgb888, int start, int count)
 {
     if (rgb888 == NULL || count <= 0 || start < 0 || start >= 256) {
@@ -473,23 +608,38 @@ void GNW95_SetPaletteEntriesRGB888(const unsigned char* rgb888, int start, int c
         count = 256 - start;
     }
 
+    unsigned char changedLut[256] = { 0 };
+    bool anyChanged = false;
+    bool baseRangeChanged = !gPaletteInitialized;
+    unsigned char minChanged = 255;
+    unsigned char maxChanged = 0;
+
     for (int index = 0; index < count; index++) {
-        SDL_Color& c = gPaletteColors[start + index];
-        c.r = rgb888[index * 3];
-        c.g = rgb888[index * 3 + 1];
-        c.b = rgb888[index * 3 + 2];
-        c.a = 255;
-        if (gTexturePixelFormat != NULL) {
-            gPaletteLut[start + index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
+        int palIdx = start + index;
+        Uint8 nr = rgb888[index * 3];
+        Uint8 ng = rgb888[index * 3 + 1];
+        Uint8 nb = rgb888[index * 3 + 2];
+        SDL_Color& c = gPaletteColors[palIdx];
+        if (!gPaletteInitialized || c.r != nr || c.g != ng || c.b != nb || c.a != 255) {
+            c.r = nr;
+            c.g = ng;
+            c.b = nb;
+            c.a = 255;
+            if (gTexturePixelFormat != NULL) {
+                gPaletteLut[palIdx] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
+            }
+            changedLut[palIdx] = 1;
+            anyChanged = true;
+            if (palIdx < 229) {
+                baseRangeChanged = true;
+            }
+            unsigned char uIdx = static_cast<unsigned char>(palIdx);
+            if (uIdx < minChanged) minChanged = uIdx;
+            if (uIdx > maxChanged) maxChanged = uIdx;
         }
     }
 
-    if (gSdlSurface != NULL && gSdlSurface->format->palette != NULL) {
-        SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
-    }
-
-    updateFadeTransformFromPalette();
-    screenMarkFullDirty();
+    finalizePaletteRangeUpdate(start, count, changedLut, anyChanged, baseRangeChanged, minChanged, maxChanged);
 }
 
 void GNW95_SetPaletteRGB888(const unsigned char* rgb888)
@@ -512,23 +662,38 @@ void GNW95_SetPaletteEntries(unsigned char* palette, int start, int count)
         count = 256 - start;
     }
 
+    unsigned char changedLut[256] = { 0 };
+    bool anyChanged = false;
+    bool baseRangeChanged = !gPaletteInitialized;
+    unsigned char minChanged = 255;
+    unsigned char maxChanged = 0;
+
     for (int index = 0; index < count; index++) {
-        SDL_Color& c = gPaletteColors[start + index];
-        c.r = svgaExpandVgaChannel(palette[index * 3]);
-        c.g = svgaExpandVgaChannel(palette[index * 3 + 1]);
-        c.b = svgaExpandVgaChannel(palette[index * 3 + 2]);
-        c.a = 255;
-        if (gTexturePixelFormat != NULL) {
-            gPaletteLut[start + index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
+        int palIdx = start + index;
+        Uint8 nr = svgaExpandVgaChannel(palette[index * 3]);
+        Uint8 ng = svgaExpandVgaChannel(palette[index * 3 + 1]);
+        Uint8 nb = svgaExpandVgaChannel(palette[index * 3 + 2]);
+        SDL_Color& c = gPaletteColors[palIdx];
+        if (!gPaletteInitialized || c.r != nr || c.g != ng || c.b != nb || c.a != 255) {
+            c.r = nr;
+            c.g = ng;
+            c.b = nb;
+            c.a = 255;
+            if (gTexturePixelFormat != NULL) {
+                gPaletteLut[palIdx] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
+            }
+            changedLut[palIdx] = 1;
+            anyChanged = true;
+            if (palIdx < 229) {
+                baseRangeChanged = true;
+            }
+            unsigned char uIdx = static_cast<unsigned char>(palIdx);
+            if (uIdx < minChanged) minChanged = uIdx;
+            if (uIdx > maxChanged) maxChanged = uIdx;
         }
     }
 
-    if (gSdlSurface != NULL && gSdlSurface->format->palette != NULL) {
-        SDL_SetPaletteColors(gSdlSurface->format->palette, &gPaletteColors[start], start, count);
-    }
-
-    updateFadeTransformFromPalette();
-    screenMarkFullDirty();
+    finalizePaletteRangeUpdate(start, count, changedLut, anyChanged, baseRangeChanged, minChanged, maxChanged);
 }
 
 // 0x4CB568
@@ -538,23 +703,7 @@ void GNW95_SetPalette(unsigned char* palette)
         return;
     }
 
-    for (int index = 0; index < 256; index++) {
-        SDL_Color& c = gPaletteColors[index];
-        c.r = svgaExpandVgaChannel(palette[index * 3]);
-        c.g = svgaExpandVgaChannel(palette[index * 3 + 1]);
-        c.b = svgaExpandVgaChannel(palette[index * 3 + 2]);
-        c.a = 255;
-        if (gTexturePixelFormat != NULL) {
-            gPaletteLut[index] = SDL_MapRGBA(gTexturePixelFormat, c.r, c.g, c.b, c.a);
-        }
-    }
-
-    if (gSdlSurface != NULL && gSdlSurface->format->palette != NULL) {
-        SDL_SetPaletteColors(gSdlSurface->format->palette, gPaletteColors, 0, 256);
-    }
-
-    updateFadeTransformFromPalette();
-    screenMarkFullDirty();
+    GNW95_SetPaletteEntries(palette, 0, 256);
 }
 
 // 0x4CB850
@@ -764,6 +913,8 @@ void svga_exit()
     }
 
     gCropStackDepth = 0;
+    gPaletteInitialized = false;
+    gForcePresentFrames = 2;
     svgaDirtyRectReset(&gDirtyRect);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
@@ -878,6 +1029,7 @@ void screenToggleFullscreen()
     if (SDL_SetWindowFullscreen(gSdlWindow, isFullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) == 0) {
         SDL_PumpEvents();
         handleWindowSizeChanged();
+        screenForcePresent();
         renderPresent();
     }
 }
@@ -1000,6 +1152,7 @@ static bool createRenderer(int width, int height)
 
     rebuildPaletteLut();
     screenMarkFullDirty();
+    gForcePresentFrames = 2;
 
     SDL_GetRendererOutputSize(gSdlRenderer, &gLastOutputWidth, &gLastOutputHeight);
 
@@ -1208,17 +1361,52 @@ void renderPresent()
         SDL_GetRendererOutputSize(gSdlRenderer, &outW, &outH);
     }
 
+    const bool hadDirtyPixels = gDirtyRect.dirty;
     uploadDirtyRect();
 
     SDL_Rect srcRect;
     getActiveSourceRect(&srcRect);
+
+    const HdBackdropLayer* backdrop = hdTexturesGetActiveBackdrop();
+    const bool srcChanged = (srcRect.x != gLastPresentedSrcRect.x
+        || srcRect.y != gLastPresentedSrcRect.y
+        || srcRect.w != gLastPresentedSrcRect.w
+        || srcRect.h != gLastPresentedSrcRect.h);
+    const bool backdropChanged = (backdrop != gLastPresentedBackdrop)
+        || (backdrop != NULL
+            && (backdrop->relPath != gLastPresentedBackdropPath
+                || gFadeTransform.scaleR != gLastPresentedFade.scaleR
+                || gFadeTransform.scaleG != gLastPresentedFade.scaleG
+                || gFadeTransform.scaleB != gLastPresentedFade.scaleB
+                || gFadeTransform.offsetR != gLastPresentedFade.offsetR
+                || gFadeTransform.offsetG != gLastPresentedFade.offsetG
+                || gFadeTransform.offsetB != gLastPresentedFade.offsetB));
+
+    if (!hadDirtyPixels && !srcChanged && !backdropChanged && gForcePresentFrames <= 0) {
+        // Nothing changed on screen: skip redundant GPU draw + compositor swap to save laptop
+        // battery and sleep cleanly until the next input event (wakes in <0.1 ms on mouse/key).
+        int idleWaitMs = (gRequestedFpsLimit > 0) ? std::clamp(1000 / gRequestedFpsLimit, 4, 16) : 12;
+        SDL_WaitEventTimeout(NULL, idleWaitMs);
+        return;
+    }
+
+    gLastPresentedSrcRect = srcRect;
+    gLastPresentedBackdrop = backdrop;
+    if (backdrop != NULL) {
+        gLastPresentedBackdropPath = backdrop->relPath;
+    } else {
+        gLastPresentedBackdropPath.clear();
+    }
+    gLastPresentedFade = gFadeTransform;
+    if (gForcePresentFrames > 0) {
+        --gForcePresentFrames;
+    }
 
     SvgaPresentLayout layout;
     svgaComputePresentLayout(srcRect.w, srcRect.h, outW, outH, gScaleFilter, gMaxTextureWidth, gMaxTextureHeight, &layout);
 
     SDL_SetRenderDrawColor(gSdlRenderer, 0, 0, 0, 255);
 
-    const HdBackdropLayer* backdrop = hdTexturesGetActiveBackdrop();
     SDL_Texture* hdTex = NULL;
     SDL_Rect hdDestRect = layout.destRect;
     if (backdrop != NULL) {
