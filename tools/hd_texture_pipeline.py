@@ -169,28 +169,38 @@ def decode_rix(raw: bytes) -> Image.Image:
     return Image.frombytes("RGBA", (width, height), bytes(rgba))
 
 
-def decode_frm_frame(
+def decode_frm_frames(
     raw: bytes,
     palette: List[Tuple[int, int, int]],
-    direction: int = 0,
-    frame_index: int = 0,
     opaque: bool = False,
-) -> Image.Image:
+    preserve_emissive_alpha: bool = True,
+) -> List[Tuple[int, int, Image.Image]]:
+    """Decode all valid (direction, frame_index, RGBA image) entries in a Fallout 1 FRM."""
     if len(raw) < 62:
         raise ValueError("FRM file too short")
     frames_per_dir = struct.unpack(">H", raw[8:10])[0]
     dir_offsets = struct.unpack(">6I", raw[34:58])
-    if direction < 0 or direction >= 6 or frame_index < 0 or frame_index >= frames_per_dir:
-        raise IndexError(f"Direction {direction} / frame {frame_index} out of range")
+    if frames_per_dir == 0:
+        return []
 
-    pos = 62 + dir_offsets[direction]
-    for f_idx in range(frame_index + 1):
-        if pos + 12 > len(raw):
-            raise ValueError("Truncated FRM frame header")
-        w, h, size, _, _ = struct.unpack(">HHIhh", raw[pos : pos + 12])
-        pos += 12
-        if f_idx == frame_index:
+    results: List[Tuple[int, int, Image.Image]] = []
+    seen_offsets = set()
+    for direction in range(6):
+        off = dir_offsets[direction]
+        if direction > 0 and (off == 0 or off in seen_offsets):
+            continue
+        seen_offsets.add(off)
+        pos = 62 + off
+        for f_idx in range(frames_per_dir):
+            if pos + 12 > len(raw):
+                break
+            w, h, size, _, _ = struct.unpack(">HHIhh", raw[pos : pos + 12])
+            pos += 12
+            if w == 0 or h == 0 or pos + w * h > len(raw):
+                pos += size
+                continue
             pix = raw[pos : pos + w * h]
+            pos += size
             rgba = bytearray(w * h * 4)
             for idx, p in enumerate(pix):
                 r, g, b = palette[p]
@@ -198,10 +208,16 @@ def decode_frm_frame(
                 rgba[base] = r
                 rgba[base + 1] = g
                 rgba[base + 2] = b
-                rgba[base + 3] = 255 if (opaque or p != 0) else 0
-            return Image.frombytes("RGBA", (w, h), bytes(rgba))
-        pos += size
-    raise ValueError("FRM frame not found")
+                if opaque:
+                    rgba[base + 3] = 255
+                elif p == 0 or (preserve_emissive_alpha and p >= 229):
+                    # Index 0 is transparent; indices >= 229 are palette-cycled fire/monitors/slime
+                    # left transparent so live animations & emissive bloom shine through untouched!
+                    rgba[base + 3] = 0
+                else:
+                    rgba[base + 3] = 255
+            results.append((direction, f_idx, Image.frombytes("RGBA", (w, h), bytes(rgba))))
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -383,11 +399,46 @@ MATERIAL_PROMPTS: Dict[str, str] = {
         "subtle metallic brush marks, fine patina, micro-scratches, neutral mid-grey luminosity, "
         "pure material micro-texture"
     ),
+    "rust_machinery": (
+        "Flat top-down studio macro photograph of weathered brushed gunmetal machinery casing with fine patina, "
+        "subtle rivets, hairline metal scratches, matte industrial finish, soft even daylight"
+    ),
+    "foliage": (
+        "Flat top-down studio macro photograph of dry desert bark, weathered wood fibers, and sparse arid botanical leaves, "
+        "natural organic surface grain, soft even daylight"
+    ),
 }
 
 
 def classify_tile_material(rel_path: str) -> str:
+    low = rel_path.lower()
     name = Path(rel_path).stem.lower()
+    if low.startswith("art/walls/"):
+        if any(k in name for k in ("cav", "rock", "mnt")):
+            return "cave"
+        if any(k in name for k in ("adb", "mud", "tent")):
+            return "adobe"
+        if any(k in name for k in ("wood", "fence", "shck", "barn", "doorw")):
+            return "wood"
+        if any(k in name for k in ("brk", "brick")):
+            return "brick"
+        if any(k in name for k in ("vlt", "met", "tech", "bos", "mil", "door", "steel", "pipe")):
+            return "vault_metal"
+        return "concrete"
+    if low.startswith("art/scenery/"):
+        if any(k in name for k in ("tree", "cact", "bush", "plan", "weed", "palm", "shrb", "gras", "vine")):
+            return "foliage"
+        if any(k in name for k in ("rock", "bldr", "cav", "stal", "rbl")):
+            return "cave"
+        if any(k in name for k in ("wood", "tabl", "chri", "bed", "desk", "shlf", "book", "crat", "box", "sign", "post", "fenc")):
+            return "wood"
+        if any(k in name for k in ("car", "comp", "term", "mach", "gen", "vlt", "door", "pipe", "tank", "barr", "lock", "elev", "tube", "consol", "mon")):
+            return "rust_machinery"
+        return "concrete"
+    if low.startswith("art/items/"):
+        if any(k in name for k in ("wood", "box", "crat", "book", "bag", "sack", "rope", "spear")):
+            return "wood"
+        return "rust_machinery"
     if name.startswith(("cav", "mnt", "rock")):
         return "cave"
     if name.startswith(("tp", "vlt", "met", "tank", "aft", "saus", "mbrf", "grof", "yrf", "ruf", "towr")):
@@ -516,6 +567,16 @@ def target_output_relpath(asset_path: str) -> str:
     return stem + ".png"
 
 
+def target_frame_relpath(asset_path: str, direction: int, frame_index: int, multi_dir: bool, multi_frame: bool) -> str:
+    low = asset_path.replace("\\", "/").lower()
+    stem, _ = os.path.splitext(low)
+    if multi_dir:
+        return f"{stem}_d{direction}_f{frame_index}.png"
+    if multi_frame:
+        return f"{stem}_f{frame_index}.png"
+    return stem + ".png"
+
+
 def remaster_asset(
     dat: DatArchive,
     palette: List[Tuple[int, int, int]],
@@ -529,46 +590,67 @@ def remaster_asset(
     force: bool,
     dry_run: bool,
     material_cache: Dict[str, Image.Image],
-) -> bool:
-    rel_out = target_output_relpath(asset_path)
-    out_file = out_root / rel_out
-    if out_file.exists() and not force:
-        return False
-
+) -> int:
+    """Remasters all frames of an asset. Returns number of PNG files written."""
     low = asset_path.lower()
     is_splash = low.startswith("art/splash/")
     is_mainmenu = low == "art/intrface/mainmenu.frm"
     is_backdrop = is_splash or is_mainmenu
 
+    # Fast skip check for single-frame assets when not --force
+    if not force:
+        default_out = out_root / target_output_relpath(asset_path)
+        if default_out.exists():
+            return 0
+
     raw = dat.read_bytes(asset_path)
     if low.endswith(".rix"):
-        orig_rgba = decode_rix(raw)
+        frames = [(0, 0, decode_rix(raw))]
     elif low.endswith(".frm"):
-        orig_rgba = decode_frm_frame(raw, palette, direction=0, frame_index=0, opaque=is_backdrop)
+        frames = decode_frm_frames(raw, palette, opaque=is_backdrop, preserve_emissive_alpha=not is_backdrop)
     else:
         raise ValueError(f"Unsupported asset format: {asset_path}")
 
-    ow, oh = orig_rgba.size
-    target_w, target_h = ow * 2, oh * 2
+    if not frames:
+        return 0
+
+    max_dir = max(d for d, _, _ in frames)
+    max_frame = max(f for _, f, _ in frames)
+    multi_dir = max_dir > 0
+    multi_frame = max_frame > 0
+
+    # Check if all target frames already exist
+    pending_frames = []
+    for d, f_idx, orig_rgba in frames:
+        rel_out = target_frame_relpath(asset_path, d, f_idx, multi_dir, multi_frame)
+        out_file = out_root / rel_out
+        if force or not out_file.exists():
+            pending_frames.append((d, f_idx, orig_rgba, rel_out, out_file))
+    if not pending_frames:
+        return 0
 
     if dry_run:
         mat = "painted_metal" if is_backdrop else classify_tile_material(asset_path)
-        print(f"  [dry-run] {asset_path} ({ow}x{oh}) -> {rel_out} ({target_w}x{target_h}) [mat={mat}]", flush=True)
-        return True
+        for _, _, orig_rgba, rel_out, _ in pending_frames:
+            ow, oh = orig_rgba.size
+            print(f"  [dry-run] {asset_path} ({ow}x{oh}) -> {rel_out} ({ow*2}x{oh*2}) [mat={mat}]", flush=True)
+        return len(pending_frames)
 
     if is_splash and splash_mode == "reimagine":
+        _, _, orig_rgba, rel_out, out_file = pending_frames[0]
+        ow, oh = orig_rgba.size
+        target_w, target_h = ow * 2, oh * 2
         t0 = time.monotonic()
         print(f"  [reimagine] {asset_path} -> {rel_out} via NVIDIA Nemotron-VL + FLUX.2...", flush=True)
         vl_desc = call_nvidia_vl_describe(
             api_key,
             orig_rgba,
-            "Describe this 1997 Fallout 1 loading screen artwork in 2 concise sentences: subject, setting, "
-            "color palette, lighting, and retro-futuristic post-apocalyptic mood. Do not mention pixelation.",
+            "Describe this 1997 painted loading screen artwork in 2 concise sentences: subject, setting, "
+            "color palette, and lighting. Do not mention pixelation.",
         )
         prompt = (
-            f"1997 Fallout 1 painted post-apocalyptic retro-futuristic loading screen art, {vl_desc}. "
-            "Gritty oil-painted concept art, weathered steel, desert dust, atmospheric dramatic lighting, "
-            "authentic dark ochre and gunmetal Fallout color palette, no text, no watermarks."
+            f"Retro-futuristic oil-painted concept art illustration, {vl_desc}. "
+            "Weathered steel, desert dust, atmospheric dramatic lighting, ochre and gunmetal tones, no text."
         )
         gen = call_nvidia_flux2_generate(api_key, prompt, width=1024, height=768, steps=steps)
         final_img = gen.resize((target_w, target_h), Image.LANCZOS)
@@ -577,49 +659,54 @@ def remaster_asset(
         final_img.save(tmp, format="PNG", optimize=True)
         tmp.replace(out_file)
         print(f"  [ok] {rel_out} ({out_file.stat().st_size / 1024.0:.1f} KiB in {time.monotonic() - t0:.1f}s)", flush=True)
-        return True
+        return 1
 
     mat = "painted_metal" if is_backdrop else classify_tile_material(asset_path)
     if mat not in material_cache:
         material_cache[mat] = get_or_generate_material_sheet(
-            mat, cache_dir, api_key, steps=steps, sample_img=orig_rgba, use_vl=use_vl
+            mat, cache_dir, api_key, steps=steps, sample_img=pending_frames[0][2], use_vl=use_vl
         )
     sheet = material_cache[mat]
 
-    # Clean 2x upscaling + subtle unsharp detail + NVIDIA FLUX.2 high-frequency material injection
-    base_rgb = orig_rgba.convert("RGB").resize((target_w, target_h), Image.LANCZOS)
-    if is_backdrop:
-        # Gentle unsharp mask + fine brushed steel / painted canvas grain from NVIDIA FLUX.2
-        base_rgb = base_rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=95, threshold=3))
-        enhanced = inject_high_frequency_detail(
-            base_rgb,
-            sheet,
-            seed_key=asset_path,
-            detail_strength=0.14 if is_mainmenu else 0.18,
-            blur_radius=4.0,
-            crop_scale=0.8,
-        )
-        final_img = ImageEnhance.Contrast(enhanced).enhance(1.03)
-    else:
-        # Floor/roof tiles: crisp micro-detail with 100% locked isometric diamond alpha silhouette
-        base_rgb = base_rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=70, threshold=2))
-        enhanced = inject_high_frequency_detail(
-            base_rgb,
-            sheet,
-            seed_key=asset_path,
-            detail_strength=0.28,
-            blur_radius=3.0,
-            crop_scale=2.0,
-        )
-        alpha_mask = orig_rgba.split()[3].resize((target_w, target_h), Image.NEAREST)
-        r, g, b = enhanced.split()
-        final_img = Image.merge("RGBA", (r, g, b, alpha_mask))
+    written = 0
+    for d, f_idx, orig_rgba, rel_out, out_file in pending_frames:
+        ow, oh = orig_rgba.size
+        target_w, target_h = ow * 2, oh * 2
+        base_rgb = orig_rgba.convert("RGB").resize((target_w, target_h), Image.LANCZOS)
 
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = out_file.with_suffix(".png.tmp")
-    final_img.save(tmp_file, format="PNG", optimize=True)
-    tmp_file.replace(out_file)
-    return True
+        if is_backdrop:
+            base_rgb = base_rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=95, threshold=3))
+            enhanced = inject_high_frequency_detail(
+                base_rgb,
+                sheet,
+                seed_key=asset_path,
+                detail_strength=0.14 if is_mainmenu else 0.18,
+                blur_radius=4.0,
+                crop_scale=0.8,
+            )
+            final_img = ImageEnhance.Contrast(enhanced).enhance(1.03)
+        else:
+            # Stronger mid+high frequency surface detail so rich PBR texture survives into the map & 2x CAS.
+            base_rgb = base_rgb.filter(ImageFilter.UnsharpMask(radius=1.0, percent=95, threshold=2))
+            enhanced = inject_high_frequency_detail(
+                base_rgb,
+                sheet,
+                seed_key=f"{asset_path}#d{d}#f{f_idx}",
+                detail_strength=0.40,
+                blur_radius=4.5,
+                crop_scale=2.0,
+            )
+            enhanced = ImageEnhance.Contrast(enhanced).enhance(1.05)
+            alpha_mask = orig_rgba.split()[3].resize((target_w, target_h), Image.NEAREST)
+            r, g, b = enhanced.split()
+            final_img = Image.merge("RGBA", (r, g, b, alpha_mask))
+
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = out_file.with_suffix(".png.tmp")
+        final_img.save(tmp_file, format="PNG", optimize=True)
+        tmp_file.replace(out_file)
+        written += 1
+    return written
 
 
 def resolve_preset_assets(dat: DatArchive, preset: str) -> List[str]:
@@ -628,12 +715,24 @@ def resolve_preset_assets(dat: DatArchive, preset: str) -> List[str]:
         assets.extend(a for a in dat.list_prefix("art/splash/") if a.endswith((".rix", ".frm")))
         return [a for a in assets if dat.has(a)]
     if preset == "core_tiles":
-        # Most-seen tile families across Vault 13, Shady Sands, Junktown, Hub, Necropolis, Caves
         tiles = [t for t in dat.list_prefix("art/tiles/") if t.endswith(".frm")]
         prefixes = ("edg", "cav", "adb", "road", "curb", "tp", "brick", "slime", "bld", "wroof", "ruf")
         return [t for t in tiles if Path(t).stem.lower().startswith(prefixes)]
     if preset == "tiles_all":
         return [t for t in dat.list_prefix("art/tiles/") if t.endswith(".frm")]
+    if preset == "walls":
+        return [w for w in dat.list_prefix("art/walls/") if w.endswith(".frm")]
+    if preset == "scenery":
+        return [s for s in dat.list_prefix("art/scenery/") if s.endswith(".frm")]
+    if preset == "items":
+        return [i for i in dat.list_prefix("art/items/") if i.endswith(".frm")]
+    if preset == "world_all":
+        out = resolve_preset_assets(dat, "backdrops")
+        out.extend(resolve_preset_assets(dat, "tiles_all"))
+        out.extend(resolve_preset_assets(dat, "walls"))
+        out.extend(resolve_preset_assets(dat, "scenery"))
+        out.extend(resolve_preset_assets(dat, "items"))
+        return out
     raise ValueError(f"Unknown preset: {preset}")
 
 
@@ -642,7 +741,11 @@ def main() -> int:
     parser.add_argument("--dat", default="bin/classic/master.dat", help="Path to Fallout 1 master.dat")
     parser.add_argument("--out", default="bin/classic/DATA/hd", help="Output HD override directory")
     parser.add_argument("--cache", default="tools/.hd_cache/materials", help="Cached NVIDIA FLUX.2 material sheets")
-    parser.add_argument("--preset", choices=["backdrops", "core_tiles", "tiles_all"], help="Asset preset batch")
+    parser.add_argument(
+        "--preset",
+        choices=["backdrops", "core_tiles", "tiles_all", "walls", "scenery", "items", "world_all"],
+        help="Asset preset batch",
+    )
     parser.add_argument("--assets", nargs="*", help="Explicit asset paths inside DAT")
     parser.add_argument("--list", dest="list_prefix", help="List assets inside DAT matching prefix and exit")
     parser.add_argument("--limit", type=int, default=0, help="Maximum number of assets to process (0 = unlimited)")
@@ -704,11 +807,12 @@ def main() -> int:
 
     for idx, asset in enumerate(unique_targets, 1):
         try:
-            if remaster_asset(
+            count = remaster_asset(
                 dat, palette, asset, out_root, cache_dir, api_key,
                 args.steps, args.splash_mode, args.use_vl, args.force, args.dry_run, material_cache
-            ):
-                generated += 1
+            )
+            if count > 0:
+                generated += count
             else:
                 skipped += 1
         except Exception as e:

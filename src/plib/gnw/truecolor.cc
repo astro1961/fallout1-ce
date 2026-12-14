@@ -1405,7 +1405,7 @@ static void enhance2xRows(
             const int contrast = maxLum - minLum;
 
             uint32_t p00, p10, p01, p11;
-            if (contrast <= 14) {
+            if (contrast <= 10) {
                 p00 = swarBilinear9331(c, w, n, nw);
                 p10 = swarBilinear9331(c, e, n, ne);
                 p01 = swarBilinear9331(c, w, s, sw);
@@ -1428,8 +1428,8 @@ static void enhance2xRows(
                 p11 = edgeBlendCornerSwar(c, e, s, se, lumC, lumE, lumS, lumSE);
 
                 if (maxCasGain > 0) {
-                    int ramp = std::min(contrast - 12, 32);
-                    int casWeight = (maxCasGain * ramp) >> 5;
+                    int ramp = std::min(contrast - 8, 24);
+                    int casWeight = (maxCasGain * ramp) / 24;
 
                     int cr = static_cast<int>((c >> 16) & 0xFFu), cg = static_cast<int>((c >> 8) & 0xFFu), cb = static_cast<int>(c & 0xFFu);
                     int nr = static_cast<int>((n >> 16) & 0xFFu), ng = static_cast<int>((n >> 8) & 0xFFu), nb = static_cast<int>(n & 0xFFu);
@@ -1682,7 +1682,7 @@ void trueColorBlitEnhanced2xToARGB8888(
     const bool useFade = (fade != NULL && !fade->isIdentity);
     const bool fastPack = (!useFade && directARGB8888);
     const int clampedSharp = std::clamp(sharpenStrength, 0, 100);
-    const int maxCasGain = (clampedSharp * 192) / 100;
+    const int maxCasGain = (clampedSharp * 256) / 100;
 
     // Parallelize large full-screen uploads (>= 65K logical pixels) using persistent sleeping
     // worker threads — zero per-frame OS thread creation overhead and 0% CPU when idle.

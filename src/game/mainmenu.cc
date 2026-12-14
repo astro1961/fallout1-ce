@@ -112,6 +112,8 @@ int main_menu_create()
 
     loadColorTable("color.pal");
 
+    game_splash_screen_end();
+
     int mainMenuWindowX = (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2;
     int mainMenuWindowY = (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2;
     main_window = win_add(mainMenuWindowX,
@@ -314,6 +316,8 @@ void main_menu_show(bool animate)
     if (!main_menu_is_hidden) {
         return;
     }
+
+    game_splash_screen_end();
 
     int mainMenuWindowX = (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2;
     int mainMenuWindowY = (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2;

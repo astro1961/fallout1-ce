@@ -116,6 +116,7 @@ int gmovie_play(int game_movie, int game_movie_flags)
     if ((game_movie_flags & GAME_MOVIE_FADE_IN) != 0) {
         palette_fade_to(black_palette);
     }
+    game_splash_screen_end();
 
     int gameMovieWindowX = (screenGetWidth() - GAME_MOVIE_WINDOW_WIDTH) / 2;
     int gameMovieWindowY = (screenGetHeight() - GAME_MOVIE_WINDOW_HEIGHT) / 2;

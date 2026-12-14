@@ -35,7 +35,7 @@ typedef struct VideoOptions {
     bool emissiveBloom = true;
     bool hdTextures = true;
     bool detailEnhance = true;
-    int sharpenStrength = 50;
+    int sharpenStrength = 72;
     char renderer[32] = "";
 } VideoOptions;
 

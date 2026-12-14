@@ -505,6 +505,7 @@ void game_reset()
 // 0x43B654
 void game_exit()
 {
+    game_splash_screen_end();
     tile_disable_refresh();
     message_exit(&misc_message_file);
     combat_exit();
@@ -1417,6 +1418,30 @@ static int game_init_databases()
 }
 
 // 0x43D53C
+static bool gSplashActive = false;
+static bool gSplashCropPushed = false;
+static bool gSplashBackdropPushed = false;
+
+void game_splash_screen_end()
+{
+    if (!gSplashActive) {
+        return;
+    }
+
+    if (gSplashBackdropPushed) {
+        hdTexturesPopBackdrop();
+        gSplashBackdropPushed = false;
+    }
+    if (gSplashCropPushed) {
+        screenPopPresentationCrop();
+        gSplashCropPushed = false;
+    }
+    gSplashActive = false;
+
+    // Restore color.pal as the TrueColor reference palette after the splash screen's custom palette.
+    loadColorTable("color.pal");
+}
+
 static void game_splash_screen()
 {
     int splash;
@@ -1455,18 +1480,34 @@ static void game_splash_screen()
         return;
     }
 
-    palette_set_to(black_palette);
     db_fseek(stream, 10, SEEK_SET);
     db_fread(palette, 1, 768, stream);
     db_fread(data, 1, SPLASH_WIDTH * SPLASH_HEIGHT, stream);
     db_fclose(stream);
 
+    // Register the splash screen's own 24-bit palette as the TrueColor fade reference
+    // BEFORE fading so the HD splash backdrop fades 0% -> 100% -> 0% with exact brightness
+    // and zero color shift against color.pal.
+    unsigned char splashRefRgb[256 * 3];
+    for (int i = 0; i < 256 * 3; ++i) {
+        splashRefRgb[i] = svgaExpandVgaChannel(palette[i]);
+    }
+    trueColorSetReferencePalette(splashRefRgb);
+    palette_set_to(black_palette);
+
     int splashWindowX = (screenGetWidth() - SPLASH_WIDTH) / 2;
     int splashWindowY = (screenGetHeight() - SPLASH_HEIGHT) / 2;
     char hdSplashPath[64];
     snprintf(hdSplashPath, sizeof(hdSplashPath), "art/splash/splash%d.png", splash);
-    ScopedPresentationCrop splashCrop(splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT);
-    ScopedHdBackdrop splashBackdrop(hdSplashPath, splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT, NULL, true);
+
+    if (screenGetWidth() > SPLASH_WIDTH || screenGetHeight() > SPLASH_HEIGHT) {
+        screenPushPresentationCrop(splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT);
+        gSplashCropPushed = true;
+    }
+    gSplashBackdropPushed = hdTexturesPushBackdrop(
+        hdSplashPath, splashWindowX, splashWindowY, SPLASH_WIDTH, SPLASH_HEIGHT, NULL, true);
+    gSplashActive = true;
+
     scr_blit(data, SPLASH_WIDTH, SPLASH_HEIGHT, 0, 0, SPLASH_WIDTH, SPLASH_HEIGHT, splashWindowX, splashWindowY);
     palette_fade_to(palette);
 

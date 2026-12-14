@@ -26,6 +26,7 @@ extern DB_DATABASE* master_db_handle;
 extern DB_DATABASE* critter_db_handle;
 
 int game_init(const char* windowTitle, bool isMapper, int font, int flags, int argc, char** argv);
+void game_splash_screen_end();
 void game_reset();
 void game_exit();
 int game_handle_input(int eventCode, bool isInCombatMode);
