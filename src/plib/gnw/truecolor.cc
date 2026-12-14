@@ -23,6 +23,7 @@ static int gMapHeight = 0;
 static uint32_t* gScreenPixels = NULL;
 static int gScreenWidth = 0;
 static int gScreenHeight = 0;
+static bool gScreenHasPixels = false;
 
 static inline unsigned char clampByte(int value)
 {
@@ -510,6 +511,7 @@ bool trueColorScreenInit(int width, int height)
 
     gScreenWidth = width;
     gScreenHeight = height;
+    gScreenHasPixels = false;
     return true;
 }
 
@@ -521,6 +523,12 @@ void trueColorScreenExit()
     }
     gScreenWidth = 0;
     gScreenHeight = 0;
+    gScreenHasPixels = false;
+}
+
+bool trueColorScreenHasPixels()
+{
+    return gScreenHasPixels;
 }
 
 uint32_t* trueColorScreenGetPixels()
@@ -553,6 +561,8 @@ void trueColorScreenBlitFromMap(int srcX, int srcY, int width, int height, int d
         trueColorScreenClearRect(destX, destY, width, height);
         return;
     }
+
+    gScreenHasPixels = true;
 
     for (int row = 0; row < height; ++row) {
         int sy = srcY + row;
@@ -609,6 +619,10 @@ void trueColorScreenClearRect(int x, int y, int width, int height)
     int y2 = std::min(gScreenHeight, y + height);
     if (x1 >= x2 || y1 >= y2) {
         return;
+    }
+
+    if (x1 == 0 && y1 == 0 && x2 == gScreenWidth && y2 == gScreenHeight) {
+        gScreenHasPixels = false;
     }
 
     size_t rowBytes = static_cast<size_t>(x2 - x1) * sizeof(uint32_t);

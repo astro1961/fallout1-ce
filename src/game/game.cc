@@ -253,8 +253,13 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
             }
         }
         compat_windows_path_to_native(hdRoot);
-        if (hdTexturesInit(hdRoot)) {
-            debug_printf("HD textures initialized: %zu override(s) in %s\n", hdTexturesGetIndexedCount(), hdRoot);
+        if (!hdTexturesInit(hdRoot) && hdPathOverride[0] == '\0') {
+            if (!hdTexturesInit("DATA/hd")) {
+                hdTexturesInit("data/hd");
+            }
+        }
+        if (hdTexturesHasAnyOverrides()) {
+            debug_printf("HD textures initialized: %zu override(s)\n", hdTexturesGetIndexedCount());
         }
     }
 

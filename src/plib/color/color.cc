@@ -212,12 +212,13 @@ int Color2RGB(int a1)
     return (((v1 << 5) | v2) << 5) | v3;
 }
 
-// Performs animated palette transition in smooth 24-bit TrueColor precision.
+// Performs animated palette transition in smooth 24-bit TrueColor precision
+// paced by real wall-clock time (~360 ms) regardless of display refresh rate.
 //
 // 0x4BFEE0
 void fadeSystemPalette(unsigned char* oldPalette, unsigned char* newPalette, int steps)
 {
-    if (steps <= 0) {
+    if (steps <= 0 || memcmp(oldPalette, newPalette, 768) == 0) {
         setSystemPalette(newPalette);
         SDL_PumpEvents();
         renderPresent();
@@ -233,33 +234,42 @@ void fadeSystemPalette(unsigned char* oldPalette, unsigned char* newPalette, int
         newRgb[index] = currentGammaTable8[nc];
     }
 
-    for (int step = 0; step < steps; step++) {
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t durationMs = static_cast<uint64_t>(std::clamp(steps * 12, 120, 450));
+    const uint64_t durationTicks = (freq > 0) ? ((freq * durationMs) / 1000u) : 0u;
+    const uint64_t startTicks = SDL_GetPerformanceCounter();
+
+    int frame = 0;
+    while (durationTicks > 0) {
         sharedFpsLimiter.mark();
 
+        uint64_t elapsed = SDL_GetPerformanceCounter() - startTicks;
+        if (elapsed >= durationTicks) {
+            break;
+        }
+
+        double t = static_cast<double>(elapsed) / static_cast<double>(durationTicks);
         unsigned char rgb888[768];
         for (int index = 0; index < 768; index++) {
             int o = oldRgb[index];
             int n = newRgb[index];
-            rgb888[index] = static_cast<unsigned char>(o + ((n - o) * step) / steps);
+            rgb888[index] = static_cast<unsigned char>(o + static_cast<int>(std::lround((n - o) * t)));
         }
 
-        if (colorFadeBkFuncP != NULL) {
-            if (step % 128 == 0) {
-                colorFadeBkFuncP();
-            }
+        if (colorFadeBkFuncP != NULL && (frame % 4 == 0)) {
+            colorFadeBkFuncP();
         }
 
         GNW95_SetPaletteRGB888(rgb888);
         SDL_PumpEvents();
         renderPresent();
         sharedFpsLimiter.throttle();
+        frame++;
     }
 
-    sharedFpsLimiter.mark();
     setSystemPalette(newPalette);
     SDL_PumpEvents();
     renderPresent();
-    sharedFpsLimiter.throttle();
 }
 
 // 0x4BFF94

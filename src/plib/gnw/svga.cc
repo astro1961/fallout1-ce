@@ -46,6 +46,7 @@ static uint32_t gPaletteLut[256];
 static TrueColorFadeTransform gFadeTransform;
 static SvgaDirtyRect gDirtyRect;
 static bool gVsyncEnabled = true;
+static int gRequestedFpsLimit = 60;
 static VideoScaleFilter gScaleFilter = VIDEO_SCALE_FILTER_SHARP;
 
 static constexpr int kMaxPresentationCropDepth = 8;
@@ -613,11 +614,12 @@ void GNW95_ShowMouseRect(unsigned char* src, unsigned int srcPitch, unsigned int
 bool svga_init(VideoOptions* video_options)
 {
     gVsyncEnabled = video_options->vsync;
+    gRequestedFpsLimit = video_options->fpsLimit > 0 ? video_options->fpsLimit : 0;
     gScaleFilter = video_options->scaleFilter;
     trueColorSetEnabled(video_options->trueColorLighting);
     hdTexturesSetEnabled(video_options->hdTextures);
     gCropStackDepth = 0;
-    sharedFpsLimiter.setFps(video_options->fpsLimit > 0 ? static_cast<unsigned int>(video_options->fpsLimit) : 0);
+    sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));
 
     // Let SDL2 auto-select the best native GPU backend (OpenGL/Vulkan/Metal/D3D11)
     // unless explicitly overridden in f1_res.ini.
@@ -920,14 +922,24 @@ static bool createRenderer(int width, int height)
     }
 
     SDL_RendererInfo info;
+    bool actualVsync = false;
     if (SDL_GetRendererInfo(gSdlRenderer, &info) == 0) {
         gRendererSupportsTarget = (info.flags & SDL_RENDERER_TARGETTEXTURE) != 0;
+        actualVsync = (info.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
         gMaxTextureWidth = info.max_texture_width > 0 ? info.max_texture_width : 4096;
         gMaxTextureHeight = info.max_texture_height > 0 ? info.max_texture_height : 4096;
     } else {
         gRendererSupportsTarget = false;
         gMaxTextureWidth = 4096;
         gMaxTextureHeight = 4096;
+    }
+
+    // When hardware VSync is active, avoid double-pacing against a 60.00 Hz software
+    // limiter (which causes 30 FPS phase beats on 59.97 Hz panels).
+    if (gVsyncEnabled && actualVsync && (gRequestedFpsLimit == 0 || gRequestedFpsLimit == 60)) {
+        sharedFpsLimiter.setFps(0);
+    } else {
+        sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));
     }
 
     // Use 32-bit ARGB8888 streaming texture to decouple classic 8-bit surface upload
@@ -1002,7 +1014,7 @@ static void uploadDirtyRect()
     void* dstPixels = NULL;
     int dstPitch = 0;
     if (SDL_LockTexture(gSdlTexture, &rect, &dstPixels, &dstPitch) == 0) {
-        const uint32_t* tcPixels = trueColorIsEnabled() ? trueColorScreenGetPixels() : NULL;
+        const uint32_t* tcPixels = (trueColorIsEnabled() && trueColorScreenHasPixels()) ? trueColorScreenGetPixels() : NULL;
         if (tcPixels != NULL && gTexturePixelFormat != NULL) {
             bool directARGB8888 =
                 (gTexturePixelFormat->Rshift == 16

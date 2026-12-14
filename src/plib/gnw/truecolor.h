@@ -63,6 +63,7 @@ void trueColorMapScroll(int screenDx, int screenDy);
 // Screen-space parallel 32-bit TrueColor framebuffer (mirrors gSdlSurface).
 bool trueColorScreenInit(int width, int height);
 void trueColorScreenExit();
+bool trueColorScreenHasPixels();
 uint32_t* trueColorScreenGetPixels();
 int trueColorScreenGetWidth();
 int trueColorScreenGetHeight();

@@ -29,23 +29,10 @@ void palette_init()
     memset(white_palette, 63, 256 * 3);
     memcpy(current_palette, cmap, 256 * 3);
 
-    unsigned int tick = get_time();
-    if (gsound_background_is_enabled() || gsound_speech_is_enabled()) {
-        colorSetFadeBkFunc(soundUpdate);
-    }
-
-    fadeSystemPalette(current_palette, current_palette, 60);
-
-    colorSetFadeBkFunc(NULL);
-
-    // Actual fade duration will never be 0 since |fadeSystemPalette| uses
-    // frame rate throttling.
-    unsigned int actualFadeDuration = elapsed_time(tick);
-
-    // Calculate fade steps needed to perform fading in about 700 ms.
-    fade_steps = 60 * 700 / actualFadeDuration;
-
-    debug_printf("\nFade time is %u\nFade steps are %d\n", actualFadeDuration, fade_steps);
+    // Modern wall-clock paced fadeSystemPalette() doesn't need the 1997
+    // 60-frame startup benchmark loop that caused black-screen delays and
+    // erratic step counts under Wayland/VSync.
+    fade_steps = 30;
 }
 
 // 0x485160
