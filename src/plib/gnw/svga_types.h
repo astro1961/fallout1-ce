@@ -30,6 +30,9 @@ typedef struct VideoOptions {
     int fpsLimit = 60;
     VideoScaleFilter scaleFilter = VIDEO_SCALE_FILTER_SHARP;
     bool trueColorLighting = true;
+    bool coloredLighting = true;
+    bool contactShadows = true;
+    bool emissiveBloom = true;
     bool hdTextures = true;
     bool detailEnhance = true;
     int sharpenStrength = 50;

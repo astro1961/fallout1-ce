@@ -19,6 +19,7 @@
 #include "plib/gnw/grbuf.h"
 #include "plib/gnw/hd_textures.h"
 #include "plib/gnw/input.h"
+#include "plib/gnw/svga.h"
 #include "plib/gnw/truecolor.h"
 
 namespace fallout {
@@ -631,6 +632,16 @@ static void refresh_game(Rect* rect, int elevation)
     obj_render_pre_roof(&rectToUpdate, elevation);
     square_render_roof(&rectToUpdate, elevation);
     bounds_render(&rectToUpdate, elevation);
+    if (trueColorIsEmissiveBloomEnabled() && trueColorMapIsTarget(buf)) {
+        trueColorMapApplyEmissiveBloom(
+            buf,
+            buf_full,
+            rectToUpdate.ulx,
+            rectToUpdate.uly,
+            rectGetWidth(&rectToUpdate),
+            rectGetHeight(&rectToUpdate),
+            screenGetActivePaletteRgb());
+    }
     obj_render_post_roof(&rectToUpdate, elevation);
     blit(&rectToUpdate);
 }
@@ -1322,6 +1333,15 @@ static void roof_draw(int fid, int x, int y, Rect* rect, int light)
     tileRect.lry = y + tileHeight - 1;
 
     if (rect_inside_bound(&tileRect, rect, &tileRect) == 0) {
+        const bool useColoredRoof = trueColorIsColoredLightingEnabled() && trueColorMapIsTarget(buf);
+        if (useColoredRoof) {
+            int ar = 256;
+            int ag = 256;
+            int ab = 256;
+            light_get_ambient_tint(light, &ar, &ag, &ab);
+            trueColorSetLightTint(ar, ag, ab);
+        }
+
         unsigned char* tileFrmBuffer = art_frame_data(tileFrm, 0, 0);
         tileFrmBuffer += tileWidth * (tileRect.uly - y) + (tileRect.ulx - x);
 
@@ -1446,6 +1466,10 @@ static void roof_draw(int fid, int x, int y, Rect* rect, int light)
             }
 
             art_ptr_unlock(eggFrmHandle);
+        }
+
+        if (useColoredRoof) {
+            trueColorResetLightTint();
         }
     }
 
@@ -1790,19 +1814,42 @@ void floor_draw(int fid, int x, int y, Rect* rect)
             v23++;
         }
 
-        if (v23 == 9) {
+        const bool useTcTarget = trueColorMapIsTarget(buf);
+        const bool useColoredFloor = useTcTarget && trueColorIsColoredLightingEnabled();
+        int tlR = 256, tlG = 256, tlB = 256;
+        int trR = 256, trG = 256, trB = 256;
+        int blR = 256, blG = 256, blB = 256;
+        int brR = 256, brG = 256, brB = 256;
+        bool tintUniform = true;
+        if (useColoredFloor) {
+            light_get_tile_tint(elev, tile + verticies[0].offsets[parity], ambientIntensity, &tlR, &tlG, &tlB);
+            light_get_tile_tint(elev, tile + verticies[1].offsets[parity], ambientIntensity, &trR, &trG, &trB);
+            light_get_tile_tint(elev, tile + verticies[8].offsets[parity], ambientIntensity, &blR, &blG, &blB);
+            light_get_tile_tint(elev, tile + verticies[9].offsets[parity], ambientIntensity, &brR, &brG, &brB);
+            tintUniform = (tlR == trR && tlR == blR && tlR == brR
+                && tlG == trG && tlG == blG && tlG == brG
+                && tlB == trB && tlB == blB && tlB == brB);
+        }
+
+        if (v23 == 9 && tintUniform) {
+            if (useColoredFloor) {
+                trueColorSetLightTint(tlR, tlG, tlB);
+            }
             unsigned char* frame_data = art_frame_data(art, 0, 0);
             dark_trans_buf_to_buf(frame_data + frameWidth * v78 + v79, v77, v76, frameWidth, buf, x, y, buf_full, verticies[0].intensity);
-            if (hdTexturesHasAnyOverrides() && trueColorMapIsTarget(buf)) {
+            if (hdTexturesHasAnyOverrides() && useTcTarget) {
                 const PngImage* hdFloor = hdTexturesGetArtRgba(art_get_name(fid), 0, 0, frameWidth, frameHeight);
                 if (hdFloor != NULL) {
                     hdTexturesBlitMapRgba(hdFloor, v79, v78, v77, v76, x, y, verticies[0].intensity);
                 }
             }
+            if (useColoredFloor) {
+                trueColorResetLightTint();
+            }
             goto out;
         }
 
-        const bool smoothFloorLight = trueColorMapIsTarget(buf);
+        const bool smoothFloorLight = useTcTarget;
         if (smoothFloorLight) {
             for (int k = 0; k < 3280; ++k) {
                 intensity_map[k] = -1;
@@ -2004,7 +2051,7 @@ void floor_draw(int fid, int x, int y, Rect* rect)
         int v85 = buf_full - v77;
         int v87 = 80 - v77;
 
-        const bool useTc = trueColorMapIsTarget(buf);
+        const bool useTc = useTcTarget;
         const PngImage* hdFloor = (useTc && hdTexturesHasAnyOverrides())
             ? hdTexturesGetArtRgba(art_get_name(fid), 0, 0, frameWidth, frameHeight)
             : NULL;
@@ -2013,31 +2060,85 @@ void floor_draw(int fid, int x, int y, Rect* rect)
         uint32_t* tcDst = (useTc && hdFloor == NULL) ? (trueColorMapGetPixels() + trueColorMapGetPitch() * y + x) : NULL;
         int tcStep = (useTc && hdFloor == NULL) ? (trueColorMapGetPitch() - v77) : 0;
 
-        while (--v76 != -1) {
-            for (int kk = 0; kk < v77; kk++) {
-                if (*v67 != 0) {
-                    *v66 = intensityColorTable[*v67][*v68 >> 9];
-                    if (tcDst != NULL) {
-                        *tcDst = trueColorApplyLightIndexed(*v67, *v68);
-                    }
+        if (useColoredFloor && tintUniform) {
+            trueColorSetLightTint(tlR, tlG, tlB);
+        }
+
+        if (tcDst != NULL && useColoredFloor && !tintUniform) {
+            int maxX = frameWidth > 1 ? (frameWidth - 1) : 1;
+            int maxY = frameHeight > 1 ? (frameHeight - 1) : 1;
+            for (int rowIdx = 0; rowIdx < origV76; ++rowIdx) {
+                int localY = v78 + rowIdx;
+                int wy = (localY * 256) / maxY;
+                if (wy > 256) {
+                    wy = 256;
                 }
-                v67++;
-                v68++;
-                v66++;
-                if (tcDst != NULL) {
+                int iwy = 256 - wy;
+                int leftR = (tlR * iwy + blR * wy + 128) >> 8;
+                int rightR = (trR * iwy + brR * wy + 128) >> 8;
+                int leftG = (tlG * iwy + blG * wy + 128) >> 8;
+                int rightG = (trG * iwy + brG * wy + 128) >> 8;
+                int leftB = (tlB * iwy + blB * wy + 128) >> 8;
+                int rightB = (trB * iwy + brB * wy + 128) >> 8;
+
+                for (int kk = 0; kk < v77; kk++) {
+                    if (*v67 != 0) {
+                        *v66 = intensityColorTable[*v67][*v68 >> 9];
+                        int localX = v79 + kk;
+                        int wx = (localX * 256) / maxX;
+                        if (wx > 256) {
+                            wx = 256;
+                        }
+                        int iwx = 256 - wx;
+                        int pxR = (leftR * iwx + rightR * wx + 128) >> 8;
+                        int pxG = (leftG * iwx + rightG * wx + 128) >> 8;
+                        int pxB = (leftB * iwx + rightB * wx + 128) >> 8;
+                        *tcDst = trueColorApplyLightIndexedTinted(*v67, *v68, pxR, pxG, pxB);
+                    }
+                    v67++;
+                    v68++;
+                    v66++;
                     tcDst++;
                 }
-            }
-            v66 += v85;
-            v68 += v87;
-            v67 += v86;
-            if (tcDst != NULL) {
+                v66 += v85;
+                v68 += v87;
+                v67 += v86;
                 tcDst += tcStep;
+            }
+        } else {
+            while (--v76 != -1) {
+                for (int kk = 0; kk < v77; kk++) {
+                    if (*v67 != 0) {
+                        *v66 = intensityColorTable[*v67][*v68 >> 9];
+                        if (tcDst != NULL) {
+                            *tcDst = trueColorApplyLightIndexed(*v67, *v68);
+                        }
+                    }
+                    v67++;
+                    v68++;
+                    v66++;
+                    if (tcDst != NULL) {
+                        tcDst++;
+                    }
+                }
+                v66 += v85;
+                v68 += v87;
+                v67 += v86;
+                if (tcDst != NULL) {
+                    tcDst += tcStep;
+                }
             }
         }
 
         if (hdFloor != NULL) {
+            if (useColoredFloor && !tintUniform) {
+                trueColorSetLightTint((tlR + trR + blR + brR) >> 2, (tlG + trG + blG + brG) >> 2, (tlB + trB + blB + brB) >> 2);
+            }
             hdTexturesBlitMapRgbaIntensityMap(hdFloor, v79, v78, v77, origV76, x, y, origLightPtr, 80);
+        }
+
+        if (useColoredFloor) {
+            trueColorResetLightTint();
         }
     }
 

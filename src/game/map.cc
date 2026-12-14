@@ -1633,6 +1633,16 @@ static void map_scroll_refresh_game(Rect* rect)
     obj_render_pre_roof(&rectToUpdate, map_elevation);
     square_render_roof(&rectToUpdate, map_elevation);
     bounds_render(&rectToUpdate, map_elevation);
+    if (trueColorIsEmissiveBloomEnabled() && trueColorMapIsTarget(display_buf)) {
+        trueColorMapApplyEmissiveBloom(
+            display_buf,
+            rectGetWidth(&map_display_rect),
+            rectToUpdate.ulx,
+            rectToUpdate.uly,
+            rectGetWidth(&rectToUpdate),
+            rectGetHeight(&rectToUpdate),
+            screenGetActivePaletteRgb());
+    }
     obj_render_post_roof(&rectToUpdate, map_elevation);
 }
 

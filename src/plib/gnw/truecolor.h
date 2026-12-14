@@ -20,9 +20,19 @@ typedef struct TrueColorFadeTransform {
     bool isIdentity = true;
 } TrueColorFadeTransform;
 
-// Global toggle (controlled via f1_res.ini TRUECOLOR_LIGHTING=1).
+// Global toggles (controlled via f1_res.ini).
 void trueColorSetEnabled(bool enabled);
 bool trueColorIsEnabled();
+void trueColorSetColoredLightingEnabled(bool enabled);
+bool trueColorIsColoredLightingEnabled();
+void trueColorSetContactShadowsEnabled(bool enabled);
+bool trueColorIsContactShadowsEnabled();
+void trueColorSetEmissiveBloomEnabled(bool enabled);
+bool trueColorIsEmissiveBloomEnabled();
+
+// Current RGB light tint (8.8 fixed-point; 256 = neutral white).
+void trueColorSetLightTint(int tintR, int tintG, int tintB);
+void trueColorResetLightTint();
 
 // Reference 24-bit RGB palette (gamma-corrected cmap[0..255]).
 void trueColorSetReferencePalette(const unsigned char* rgb888);
@@ -37,7 +47,9 @@ void trueColorComputeFadeTransform(
 
 // Pure 24-bit lighting and blending math (returns 0xFFRRGGBB, or 0 for palette fallback).
 uint32_t trueColorApplyLight(unsigned char r, unsigned char g, unsigned char b, int light);
+uint32_t trueColorApplyLightTinted(unsigned char r, unsigned char g, unsigned char b, int light, int tintR, int tintG, int tintB);
 uint32_t trueColorApplyLightIndexed(unsigned char index, int light);
+uint32_t trueColorApplyLightIndexedTinted(unsigned char index, int light, int tintR, int tintG, int tintB);
 uint32_t trueColorScaleRgb(uint32_t rgb, int light);
 uint32_t trueColorBlendMask(uint32_t fgRgb, uint32_t bgRgb, unsigned char mask);
 uint32_t trueColorBlendTranslucent(uint32_t bgRgb, unsigned char tintIndex, unsigned char weight, int light);
@@ -59,6 +71,24 @@ void trueColorMapClearRect(int x, int y, int width, int height);
 void trueColorMapClearPixel(int x, int y);
 void trueColorMapClearTransMask(const unsigned char* src, int srcWidth, int srcHeight, int srcPitch, int destX, int destY);
 void trueColorMapScroll(int screenDx, int screenDy);
+void trueColorMapDrawContactShadow(
+    int centerX,
+    int centerY,
+    int radiusX,
+    int radiusY,
+    int maxDarkenAlpha,
+    int clipUlx,
+    int clipUly,
+    int clipLrx,
+    int clipLry);
+void trueColorMapApplyEmissiveBloom(
+    const unsigned char* indexedBuf,
+    int indexedPitch,
+    int x,
+    int y,
+    int width,
+    int height,
+    const unsigned char* activePaletteRgb);
 
 // Screen-space parallel 32-bit TrueColor framebuffer (mirrors gSdlSurface).
 bool trueColorScreenInit(int width, int height);

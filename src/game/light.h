@@ -23,6 +23,10 @@ int light_get_tile_true(int elevation, int tile);
 void light_set_tile(int elevation, int tile, int intensity);
 void light_add_to_tile(int elevation, int tile, int intensity);
 void light_subtract_from_tile(int elevation, int tile, int intensity);
+void light_add_color_to_tile(int elevation, int tile, int intensity, int tintR, int tintG, int tintB);
+void light_subtract_color_from_tile(int elevation, int tile, int intensity, int tintR, int tintG, int tintB);
+void light_get_tile_tint(int elevation, int tile, int ambient, int* outR, int* outG, int* outB);
+void light_get_ambient_tint(int ambient, int* outR, int* outG, int* outB);
 void light_reset_tiles();
 
 } // namespace fallout

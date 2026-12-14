@@ -451,6 +451,106 @@ static void testEnhanced2xUpscalerAndAntiBanding()
     assert(outIdx[row2 + 7 * 2 + 1] == 0xFF00FF00u);
 }
 
+static void testColoredLightingShadowsAndBloom()
+{
+    unsigned char pal[256 * 3];
+    for (int i = 0; i < 256; ++i) {
+        pal[i * 3 + 0] = 200;
+        pal[i * 3 + 1] = 200;
+        pal[i * 3 + 2] = 200;
+    }
+    // Fire index 241 -> vivid warm orange
+    pal[241 * 3 + 0] = 255;
+    pal[241 * 3 + 1] = 120;
+    pal[241 * 3 + 2] = 0;
+    // Shoreline index 250 -> muddy brown (must NOT trigger emissive bloom)
+    pal[250 * 3 + 0] = 80;
+    pal[250 * 3 + 1] = 60;
+    pal[250 * 3 + 2] = 40;
+
+    trueColorSetEnabled(true);
+    trueColorSetReferencePalette(pal);
+
+    // 1. Colored dynamic lighting tinting
+    trueColorSetColoredLightingEnabled(true);
+    uint32_t warm = trueColorApplyLightTinted(200, 200, 200, 0x10000, 256, 186, 112);
+    unsigned int wr = (warm >> 16) & 0xFFu;
+    unsigned int wg = (warm >> 8) & 0xFFu;
+    unsigned int wb = warm & 0xFFu;
+    assert(wr == 200u);
+    assert(wg < wr && wg >= 140u && wg <= 150u);
+    assert(wb < wg && wb >= 84u && wb <= 92u);
+
+    trueColorSetLightTint(152, 256, 160); // emerald green
+    uint32_t greenLit = trueColorApplyLightIndexed(10, 0x10000);
+    assert(((greenLit >> 8) & 0xFFu) == 200u);
+    assert(((greenLit >> 16) & 0xFFu) < 130u);
+    trueColorResetLightTint();
+
+    trueColorSetColoredLightingEnabled(false);
+    uint32_t neutral = trueColorApplyLightTinted(200, 200, 200, 0x10000, 256, 186, 112);
+    assert(neutral == 0xFFC8C8C8u);
+    trueColorSetColoredLightingEnabled(true);
+
+    // 2. Soft elliptical contact shadows + strict clip bounds
+    const int W = 40;
+    const int H = 40;
+    std::vector<unsigned char> idxBuf(W * H, 10);
+    assert(trueColorMapInit(idxBuf.data(), W, H));
+    uint32_t* tc = trueColorMapGetPixels();
+    for (int i = 0; i < W * H; ++i) {
+        tc[i] = 0xFF808080u;
+    }
+    tc[20 * W + 21] = 0u; // non-TrueColor pixel must stay 0
+
+    trueColorSetContactShadowsEnabled(true);
+    trueColorMapDrawContactShadow(20, 20, 10, 5, 108, 12, 16, 28, 22);
+    // Center is smoothly darkened (~42% darker than 0x80 -> ~0x4A)
+    unsigned int centerR = (tc[20 * W + 20] >> 16) & 0xFFu;
+    unsigned int edgeR = (tc[20 * W + 27] >> 16) & 0xFFu;
+    assert(centerR < 0x60u && centerR > 0x38u);
+    assert(edgeR > centerR && edgeR < 0x80u);
+    // Pixel with alpha==0 stayed untouched
+    assert(tc[20 * W + 21] == 0u);
+    // Pixel outside clipLry (y=23) stayed untouched (0x80)
+    assert(tc[23 * W + 20] == 0xFF808080u);
+
+    // 3. Soft emissive bloom (early-out, shoreline skip, and fire glow across dirty-rect border)
+    for (int i = 0; i < W * H; ++i) {
+        tc[i] = 0xFF202020u;
+        idxBuf[i] = 10;
+    }
+    // Shoreline indices 248..253 must NOT bloom
+    idxBuf[20 * W + 20] = 250;
+    trueColorSetEmissiveBloomEnabled(true);
+    trueColorMapApplyEmissiveBloom(idxBuf.data(), W, 0, 0, W, H, pal);
+    assert(tc[20 * W + 24] == 0xFF202020u);
+
+    // Place a 4x4 fire cluster at (16..19, 16..19), tc == 0 on emissive pixels themselves
+    for (int y = 16; y < 20; ++y) {
+        for (int x = 16; x < 20; ++x) {
+            idxBuf[y * W + x] = 241;
+            tc[y * W + x] = 0u;
+        }
+    }
+    // Update ONLY a dirty rect to the right of the fire (x=20..35, y=12..28):
+    // padded sampling must pick up the fire at x=16..19 and cast warm orange glow onto x=21..24!
+    trueColorMapApplyEmissiveBloom(idxBuf.data(), W, 20, 12, 16, 16, pal);
+    uint32_t nearFire = tc[18 * W + 21];
+    unsigned int nr = (nearFire >> 16) & 0xFFu;
+    unsigned int ng = (nearFire >> 8) & 0xFFu;
+    unsigned int nb = nearFire & 0xFFu;
+    assert(nr > 0x30u);
+    assert(ng > 0x24u && ng < nr);
+    assert(nb == 0x20u); // fire has B=0 so blue channel stays unchanged
+    // Fire pixels themselves (tc == 0) must remain 0
+    assert(tc[18 * W + 18] == 0u);
+    // Pixels outside the dirty rect (x=14) must remain untouched
+    assert(tc[18 * W + 14] == 0xFF202020u);
+
+    trueColorMapExit();
+}
+
 } // namespace
 } // namespace fallout
 
@@ -462,6 +562,7 @@ int main()
     fallout::testPngDecoderAndResampler();
     fallout::testHdTextureManagerDiscoveryAndBlit();
     fallout::testEnhanced2xUpscalerAndAntiBanding();
+    fallout::testColoredLightingShadowsAndBloom();
     printf("truecolor_hd_test passed!\n");
     return 0;
 }

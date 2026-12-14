@@ -345,6 +345,11 @@ static void updateFadeTransformFromPalette()
         &gFadeTransform);
 }
 
+const unsigned char* screenGetActivePaletteRgb()
+{
+    return gActivePaletteRgb;
+}
+
 static void rebuildPaletteLut()
 {
     if (gTexturePixelFormat == NULL) {
@@ -622,6 +627,9 @@ bool svga_init(VideoOptions* video_options)
     gDetailEnhanceEnabled = video_options->detailEnhance;
     gSharpenStrength = std::clamp(video_options->sharpenStrength, 0, 100);
     trueColorSetEnabled(video_options->trueColorLighting);
+    trueColorSetColoredLightingEnabled(video_options->coloredLighting);
+    trueColorSetContactShadowsEnabled(video_options->contactShadows);
+    trueColorSetEmissiveBloomEnabled(video_options->emissiveBloom);
     hdTexturesSetEnabled(video_options->hdTextures);
     gCropStackDepth = 0;
     sharedFpsLimiter.setFps(static_cast<unsigned int>(gRequestedFpsLimit));

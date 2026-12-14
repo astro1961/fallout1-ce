@@ -64,6 +64,7 @@ void screenSetPresentationCrop(int x, int y, int width, int height);
 void screenClearPresentationCrop();
 void screenMarkDirtyRect(int x, int y, int width, int height);
 void screenMarkFullDirty();
+const unsigned char* screenGetActivePaletteRgb();
 void handleWindowSizeChanged();
 void renderPresent();
 

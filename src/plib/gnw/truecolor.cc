@@ -5,10 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <thread>
+#include <vector>
 
 namespace fallout {
 
 static bool gTrueColorEnabled = true;
+static bool gColoredLightingEnabled = true;
+static bool gContactShadowsEnabled = true;
+static bool gEmissiveBloomEnabled = true;
+
+// Active per-channel light tint (8.8 fixed point; 256 = neutral).
+static int gLightTintR = 256;
+static int gLightTintG = 256;
+static int gLightTintB = 256;
+static bool gHasActiveLightTint = false;
 
 // Reference gamma-corrected 24-bit palette (cmap[0..255]).
 static unsigned char gRefPaletteRgb[256 * 3];
@@ -45,6 +55,66 @@ void trueColorSetEnabled(bool enabled)
 bool trueColorIsEnabled()
 {
     return gTrueColorEnabled;
+}
+
+void trueColorSetColoredLightingEnabled(bool enabled)
+{
+    gColoredLightingEnabled = enabled;
+    if (!enabled) {
+        gLightTintR = 256;
+        gLightTintG = 256;
+        gLightTintB = 256;
+        gHasActiveLightTint = false;
+    }
+}
+
+bool trueColorIsColoredLightingEnabled()
+{
+    return gColoredLightingEnabled;
+}
+
+void trueColorSetContactShadowsEnabled(bool enabled)
+{
+    gContactShadowsEnabled = enabled;
+}
+
+bool trueColorIsContactShadowsEnabled()
+{
+    return gContactShadowsEnabled;
+}
+
+void trueColorSetEmissiveBloomEnabled(bool enabled)
+{
+    gEmissiveBloomEnabled = enabled;
+}
+
+bool trueColorIsEmissiveBloomEnabled()
+{
+    return gEmissiveBloomEnabled;
+}
+
+void trueColorSetLightTint(int tintR, int tintG, int tintB)
+{
+    if (!gColoredLightingEnabled) {
+        gLightTintR = 256;
+        gLightTintG = 256;
+        gLightTintB = 256;
+        gHasActiveLightTint = false;
+        return;
+    }
+
+    gLightTintR = std::clamp(tintR, 64, 384);
+    gLightTintG = std::clamp(tintG, 64, 384);
+    gLightTintB = std::clamp(tintB, 64, 384);
+    gHasActiveLightTint = (gLightTintR != 256 || gLightTintG != 256 || gLightTintB != 256);
+}
+
+void trueColorResetLightTint()
+{
+    gLightTintR = 256;
+    gLightTintG = 256;
+    gLightTintB = 256;
+    gHasActiveLightTint = false;
 }
 
 void trueColorSetReferencePalette(const unsigned char* rgb888)
@@ -159,8 +229,66 @@ void trueColorComputeFadeTransform(
             && outTransform->offsetR == 0 && outTransform->offsetG == 0 && outTransform->offsetB == 0);
 }
 
+static inline unsigned int applyChannelLight(unsigned char c, int channelLight)
+{
+    if (channelLight <= 0) {
+        return 0u;
+    }
+
+    if (channelLight <= 0x10000) {
+        return (static_cast<unsigned int>(c) * static_cast<unsigned int>(channelLight) + 0x8000u) >> 16;
+    }
+
+    if (channelLight > 0x20000) {
+        channelLight = 0x20000;
+    }
+
+    unsigned int boost = static_cast<unsigned int>(channelLight - 0x10000);
+    return static_cast<unsigned int>(c) + (((255u - static_cast<unsigned int>(c)) * boost + 0x8000u) >> 16);
+}
+
+uint32_t trueColorApplyLightTinted(unsigned char r, unsigned char g, unsigned char b, int light, int tintR, int tintG, int tintB)
+{
+    if (light <= 0) {
+        return 0xFF000000u;
+    }
+
+    if (!gColoredLightingEnabled || (tintR == 256 && tintG == 256 && tintB == 256)) {
+        if (light <= 0x10000) {
+            unsigned int outR = (static_cast<unsigned int>(r) * static_cast<unsigned int>(light) + 0x8000u) >> 16;
+            unsigned int outG = (static_cast<unsigned int>(g) * static_cast<unsigned int>(light) + 0x8000u) >> 16;
+            unsigned int outB = (static_cast<unsigned int>(b) * static_cast<unsigned int>(light) + 0x8000u) >> 16;
+            return 0xFF000000u | (outR << 16) | (outG << 8) | outB;
+        }
+
+        if (light > 0x20000) {
+            light = 0x20000;
+        }
+
+        unsigned int boost = static_cast<unsigned int>(light - 0x10000);
+        unsigned int outR = static_cast<unsigned int>(r) + (((255u - static_cast<unsigned int>(r)) * boost + 0x8000u) >> 16);
+        unsigned int outG = static_cast<unsigned int>(g) + (((255u - static_cast<unsigned int>(g)) * boost + 0x8000u) >> 16);
+        unsigned int outB = static_cast<unsigned int>(b) + (((255u - static_cast<unsigned int>(b)) * boost + 0x8000u) >> 16);
+        return 0xFF000000u | (outR << 16) | (outG << 8) | outB;
+    }
+
+    int clampedLight = light > 0x20000 ? 0x20000 : light;
+    int lightR = (clampedLight * std::clamp(tintR, 64, 384) + 128) >> 8;
+    int lightG = (clampedLight * std::clamp(tintG, 64, 384) + 128) >> 8;
+    int lightB = (clampedLight * std::clamp(tintB, 64, 384) + 128) >> 8;
+
+    unsigned int outR = applyChannelLight(r, lightR);
+    unsigned int outG = applyChannelLight(g, lightG);
+    unsigned int outB = applyChannelLight(b, lightB);
+    return 0xFF000000u | (outR << 16) | (outG << 8) | outB;
+}
+
 uint32_t trueColorApplyLight(unsigned char r, unsigned char g, unsigned char b, int light)
 {
+    if (gColoredLightingEnabled && gHasActiveLightTint) {
+        return trueColorApplyLightTinted(r, g, b, light, gLightTintR, gLightTintG, gLightTintB);
+    }
+
     if (light <= 0) {
         return 0xFF000000u;
     }
@@ -197,6 +325,23 @@ uint32_t trueColorApplyLightIndexed(unsigned char index, int light)
         gRefPaletteRgb[base + 1],
         gRefPaletteRgb[base + 2],
         light);
+}
+
+uint32_t trueColorApplyLightIndexedTinted(unsigned char index, int light, int tintR, int tintG, int tintB)
+{
+    if (index == 0 || index >= 0xE5 || !gRefPaletteInitialized) {
+        return 0;
+    }
+
+    int base = static_cast<int>(index) * 3;
+    return trueColorApplyLightTinted(
+        gRefPaletteRgb[base],
+        gRefPaletteRgb[base + 1],
+        gRefPaletteRgb[base + 2],
+        light,
+        tintR,
+        tintG,
+        tintB);
 }
 
 uint32_t trueColorScaleRgb(uint32_t rgb, int light)
@@ -492,6 +637,309 @@ void trueColorMapScroll(int screenDx, int screenDy)
                 gMapPixels + y * gMapWidth + dstStartX,
                 gMapPixels + (y + shiftY) * gMapWidth + srcStartX,
                 static_cast<size_t>(copyWidth) * sizeof(uint32_t));
+        }
+    }
+}
+
+void trueColorMapDrawContactShadow(
+    int centerX,
+    int centerY,
+    int radiusX,
+    int radiusY,
+    int maxDarkenAlpha,
+    int clipUlx,
+    int clipUly,
+    int clipLrx,
+    int clipLry)
+{
+    if (!gTrueColorEnabled || !gContactShadowsEnabled || gMapPixels == NULL
+        || radiusX <= 0 || radiusY <= 0 || maxDarkenAlpha <= 0) {
+        return;
+    }
+
+    int clampedAlpha = std::clamp(maxDarkenAlpha, 0, 140);
+    int x0 = std::max(0, std::max(clipUlx, centerX - radiusX));
+    int y0 = std::max(0, std::max(clipUly, centerY - radiusY));
+    int x1 = std::min(gMapWidth - 1, std::min(clipLrx, centerX + radiusX));
+    int y1 = std::min(gMapHeight - 1, std::min(clipLry, centerY + radiusY));
+    if (x0 > x1 || y0 > y1) {
+        return;
+    }
+
+    int rx2 = radiusX * radiusX;
+    int ry2 = radiusY * radiusY;
+    int invRx2 = (65536 + rx2 / 2) / rx2;
+    int invRy2 = (65536 + ry2 / 2) / ry2;
+
+    for (int y = y0; y <= y1; ++y) {
+        int dy = y - centerY;
+        int dyTerm = dy * dy * invRy2;
+        if (dyTerm >= 65536) {
+            continue;
+        }
+
+        uint32_t* dstRow = gMapPixels + y * gMapWidth;
+        for (int x = x0; x <= x1; ++x) {
+            int dx = x - centerX;
+            int d2 = dx * dx * invRx2 + dyTerm;
+            if (d2 >= 65536) {
+                continue;
+            }
+
+            uint32_t tc = dstRow[x];
+            if ((tc & 0xFF000000u) == 0u) {
+                continue;
+            }
+
+            int rem = (65536 - d2) >> 8;
+            int falloff = (rem * rem) >> 8;
+            int darken = (falloff * clampedAlpha) >> 8;
+            if (darken <= 0) {
+                continue;
+            }
+
+            unsigned int scale = static_cast<unsigned int>(256 - darken);
+            unsigned int r = (((tc >> 16) & 0xFFu) * scale + 128u) >> 8;
+            unsigned int g = (((tc >> 8) & 0xFFu) * scale + 128u) >> 8;
+            unsigned int b = ((tc & 0xFFu) * scale + 128u) >> 8;
+            dstRow[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+static inline bool isEmissivePaletteIndex(unsigned char idx)
+{
+    // 229..232: slime, 233..237: monitors, 238..247: slow/fast fire, 254: alarm bobber.
+    // Excludes 248..253 (muddy shoreline water) and 255 (unused/white).
+    return (idx >= 229 && idx <= 247) || idx == 254;
+}
+
+void trueColorMapApplyEmissiveBloom(
+    const unsigned char* indexedBuf,
+    int indexedPitch,
+    int x,
+    int y,
+    int width,
+    int height,
+    const unsigned char* activePaletteRgb)
+{
+    if (!gTrueColorEnabled || !gEmissiveBloomEnabled || gMapPixels == NULL
+        || indexedBuf == NULL || indexedPitch <= 0 || width <= 0 || height <= 0) {
+        return;
+    }
+
+    const unsigned char* palRgb = activePaletteRgb != NULL ? activePaletteRgb : trueColorGetReferencePalette();
+    if (palRgb == NULL) {
+        return;
+    }
+
+    int x0 = std::max(0, x);
+    int y0 = std::max(0, y);
+    int x1 = std::min(gMapWidth, x + width);
+    int y1 = std::min(gMapHeight, y + height);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+
+    // Expand source sampling region so glow never clips at dirty-rect edges.
+    constexpr int kBloomPad = 12;
+    int sx0 = std::max(0, x0 - kBloomPad);
+    int sy0 = std::max(0, y0 - kBloomPad);
+    int sx1 = std::min(gMapWidth, x1 + kBloomPad);
+    int sy1 = std::min(gMapHeight, y1 + kBloomPad);
+
+    int cellX0 = sx0 >> 2;
+    int cellY0 = sy0 >> 2;
+    int cellX1 = (sx1 + 3) >> 2;
+    int cellY1 = (sy1 + 3) >> 2;
+    int gw = cellX1 - cellX0;
+    int gh = cellY1 - cellY0;
+    if (gw <= 0 || gh <= 0) {
+        return;
+    }
+
+    // Reuse static scratch buffers so bloom performs zero per-frame allocations.
+    static std::vector<int> sBufA;
+    static std::vector<int> sBufB;
+    static std::vector<int> sCellCount;
+    static std::vector<unsigned char> sRowActive;
+    size_t cellTotal = static_cast<size_t>(gw) * static_cast<size_t>(gh);
+    size_t needed = cellTotal * 3u;
+    if (sBufA.size() < needed) {
+        sBufA.resize(needed);
+        sBufB.resize(needed);
+    }
+    if (sCellCount.size() < cellTotal) {
+        sCellCount.resize(cellTotal);
+    }
+    if (sRowActive.size() < static_cast<size_t>(gh)) {
+        sRowActive.resize(static_cast<size_t>(gh));
+    }
+
+    // Sequential row-major emissive scan for L1 cache locality; skips 99.9% of non-emissive pixels immediately.
+    bool foundEmissive = false;
+    bool clearedGrid = false;
+    for (int py = sy0; py < sy1; ++py) {
+        const unsigned char* row = indexedBuf + py * indexedPitch;
+        int gy = (py >> 2) - cellY0;
+        for (int px = sx0; px < sx1; ++px) {
+            unsigned char idx = row[px];
+            if (idx < 229) {
+                continue;
+            }
+            if (!isEmissivePaletteIndex(idx)) {
+                continue;
+            }
+            if (!clearedGrid) {
+                memset(sBufA.data(), 0, needed * sizeof(int));
+                memset(sCellCount.data(), 0, cellTotal * sizeof(int));
+                clearedGrid = true;
+                foundEmissive = true;
+            }
+            int gx = (px >> 2) - cellX0;
+            size_t cellIdx = static_cast<size_t>(gy) * static_cast<size_t>(gw) + static_cast<size_t>(gx);
+            int base = static_cast<int>(idx) * 3;
+            sBufA[cellIdx * 3u] += static_cast<int>(palRgb[base]);
+            sBufA[cellIdx * 3u + 1u] += static_cast<int>(palRgb[base + 1]);
+            sBufA[cellIdx * 3u + 2u] += static_cast<int>(palRgb[base + 2]);
+            sCellCount[cellIdx] += 1;
+        }
+    }
+
+    if (!foundEmissive) {
+        return;
+    }
+
+    // Normalize accumulated emissive cells.
+    for (size_t c = 0; c < cellTotal; ++c) {
+        int count = sCellCount[c];
+        if (count > 0) {
+            int divisor = std::max(6, count);
+            size_t dst = c * 3u;
+            sBufA[dst] = std::min(255, (sBufA[dst] + divisor / 2) / divisor);
+            sBufA[dst + 1u] = std::min(255, (sBufA[dst + 1u] + divisor / 2) / divisor);
+            sBufA[dst + 2u] = std::min(255, (sBufA[dst + 2u] + divisor / 2) / divisor);
+        }
+    }
+
+    // Separable 5-tap Gaussian blur [1, 4, 6, 4, 1] / 16 on the 1/4-res grid (~10-12 px smooth halo).
+    // Horizontal: sBufA -> sBufB
+    int rowStride = gw * 3;
+    for (int gy = 0; gy < gh; ++gy) {
+        const int* srcRow = sBufA.data() + static_cast<size_t>(gy) * static_cast<size_t>(rowStride);
+        int* dstRow = sBufB.data() + static_cast<size_t>(gy) * static_cast<size_t>(rowStride);
+        for (int gx = 0; gx < gw; ++gx) {
+            int xm2 = std::max(0, gx - 2) * 3;
+            int xm1 = std::max(0, gx - 1) * 3;
+            int x0i = gx * 3;
+            int xp1 = std::min(gw - 1, gx + 1) * 3;
+            int xp2 = std::min(gw - 1, gx + 2) * 3;
+
+            dstRow[x0i] = (srcRow[xm2] + 4 * srcRow[xm1] + 6 * srcRow[x0i] + 4 * srcRow[xp1] + srcRow[xp2] + 8) >> 4;
+            dstRow[x0i + 1] = (srcRow[xm2 + 1] + 4 * srcRow[xm1 + 1] + 6 * srcRow[x0i + 1] + 4 * srcRow[xp1 + 1] + srcRow[xp2 + 1] + 8) >> 4;
+            dstRow[x0i + 2] = (srcRow[xm2 + 2] + 4 * srcRow[xm1 + 2] + 6 * srcRow[x0i + 2] + 4 * srcRow[xp1 + 2] + srcRow[xp2 + 2] + 8) >> 4;
+        }
+    }
+
+    // Vertical: sBufB -> sBufA, tracking which blurred grid rows contain any non-zero glow.
+    for (int gy = 0; gy < gh; ++gy) {
+        const int* ym2 = sBufB.data() + static_cast<size_t>(std::max(0, gy - 2)) * static_cast<size_t>(rowStride);
+        const int* ym1 = sBufB.data() + static_cast<size_t>(std::max(0, gy - 1)) * static_cast<size_t>(rowStride);
+        const int* y0r = sBufB.data() + static_cast<size_t>(gy) * static_cast<size_t>(rowStride);
+        const int* yp1 = sBufB.data() + static_cast<size_t>(std::min(gh - 1, gy + 1)) * static_cast<size_t>(rowStride);
+        const int* yp2 = sBufB.data() + static_cast<size_t>(std::min(gh - 1, gy + 2)) * static_cast<size_t>(rowStride);
+        int* dstRow = sBufA.data() + static_cast<size_t>(gy) * static_cast<size_t>(rowStride);
+
+        int rowAny = 0;
+        for (int k = 0; k < rowStride; ++k) {
+            int val = (ym2[k] + 4 * ym1[k] + 6 * y0r[k] + 4 * yp1[k] + yp2[k] + 8) >> 4;
+            dstRow[k] = val;
+            rowAny |= val;
+        }
+        sRowActive[static_cast<size_t>(gy)] = rowAny != 0 ? 1u : 0u;
+    }
+
+    // Bilinear upsample + subtle additive glow onto TrueColor map pixels inside [x0, x1) x [y0, y1).
+    // Gain = 210/256 (~0.82x) gives a rich atmospheric halo around fires, monitors, and slime without washing out detail.
+    constexpr int kBloomGain = 210;
+
+    for (int py = y0; py < y1; ++py) {
+        // Map pixel center to 1/4-res cell center ((cellY0 + gy) * 4 + 1.5) in 24.8 fixed point.
+        int fy = (py << 6) - (cellY0 << 8) - 96;
+        int gy0 = 0;
+        int wy = 0;
+        if (fy > 0) {
+            gy0 = fy >> 8;
+            wy = fy & 255;
+        }
+        int gy1 = gy0 + 1;
+        if (gy1 >= gh) {
+            gy0 = gh - 1;
+            gy1 = gh - 1;
+            wy = 0;
+        }
+
+        // Skip entire scanlines where neither surrounding bloom grid row has glow.
+        if (sRowActive[static_cast<size_t>(gy0)] == 0u && sRowActive[static_cast<size_t>(gy1)] == 0u) {
+            continue;
+        }
+
+        int iwy = 256 - wy;
+        const int* row0 = sBufA.data() + static_cast<size_t>(gy0) * static_cast<size_t>(rowStride);
+        const int* row1 = sBufA.data() + static_cast<size_t>(gy1) * static_cast<size_t>(rowStride);
+        uint32_t* dstRow = gMapPixels + py * gMapWidth;
+
+        for (int px = x0; px < x1; ++px) {
+            int fx = (px << 6) - (cellX0 << 8) - 96;
+            int gx0 = 0;
+            int wx = 0;
+            if (fx > 0) {
+                gx0 = fx >> 8;
+                wx = fx & 255;
+            }
+            int gx1 = gx0 + 1;
+            if (gx1 >= gw) {
+                gx0 = gw - 1;
+                gx1 = gw - 1;
+                wx = 0;
+            }
+
+            int c0 = gx0 * 3;
+            int c1 = gx1 * 3;
+            if ((row0[c0] | row0[c0 + 1] | row0[c0 + 2]
+                    | row0[c1] | row0[c1 + 1] | row0[c1 + 2]
+                    | row1[c0] | row1[c0 + 1] | row1[c0 + 2]
+                    | row1[c1] | row1[c1 + 1] | row1[c1 + 2]) == 0) {
+                continue;
+            }
+
+            uint32_t tc = dstRow[px];
+            if ((tc & 0xFF000000u) == 0u) {
+                continue;
+            }
+
+            int iwx = 256 - wx;
+
+            int topR = row0[c0] * iwx + row0[c1] * wx;
+            int botR = row1[c0] * iwx + row1[c1] * wx;
+            int glowR = (((topR * iwy + botR * wy) >> 16) * kBloomGain) >> 8;
+
+            int topG = row0[c0 + 1] * iwx + row0[c1 + 1] * wx;
+            int botG = row1[c0 + 1] * iwx + row1[c1 + 1] * wx;
+            int glowG = (((topG * iwy + botG * wy) >> 16) * kBloomGain) >> 8;
+
+            int topB = row0[c0 + 2] * iwx + row0[c1 + 2] * wx;
+            int botB = row1[c0 + 2] * iwx + row1[c1 + 2] * wx;
+            int glowB = (((topB * iwy + botB * wy) >> 16) * kBloomGain) >> 8;
+
+            if ((glowR | glowG | glowB) == 0) {
+                continue;
+            }
+
+            unsigned int outR = std::min(255u, ((tc >> 16) & 0xFFu) + static_cast<unsigned int>(glowR));
+            unsigned int outG = std::min(255u, ((tc >> 8) & 0xFFu) + static_cast<unsigned int>(glowG));
+            unsigned int outB = std::min(255u, (tc & 0xFFu) + static_cast<unsigned int>(glowB));
+            dstRow[px] = 0xFF000000u | (outR << 16) | (outG << 8) | outB;
         }
     }
 }

@@ -844,8 +844,16 @@ void obj_render_pre_roof(Rect* rect, int elevation)
                 : NULL;
 
             int lightIntensity;
+            int tintR = 256;
+            int tintG = 256;
+            int tintB = 256;
+            const bool useColored = trueColorIsColoredLightingEnabled() && trueColorMapIsTarget(back_buf);
             if (objectListNode != NULL) {
                 lightIntensity = std::max(ambientIntensity, light_get_tile(elevation, objectListNode->obj->tile));
+                if (useColored) {
+                    light_get_tile_tint(elevation, objectListNode->obj->tile, ambientIntensity, &tintR, &tintG, &tintB);
+                    trueColorSetLightTint(tintR, tintG, tintB);
+                }
             }
 
             while (objectListNode != NULL) {
@@ -874,6 +882,10 @@ void obj_render_pre_roof(Rect* rect, int elevation)
                 objectListNode = objectListNode->next;
             }
 
+            if (useColored) {
+                trueColorResetLightTint();
+            }
+
             if (objectListNode != NULL) {
                 renderTable[renderCount++] = objectListNode;
             }
@@ -882,10 +894,18 @@ void obj_render_pre_roof(Rect* rect, int elevation)
 
     for (int i = 0; i < renderCount; i++) {
         int lightIntensity;
+        int tintR = 256;
+        int tintG = 256;
+        int tintB = 256;
+        const bool useColored = trueColorIsColoredLightingEnabled() && trueColorMapIsTarget(back_buf);
 
         ObjectListNode* objectListNode = renderTable[i];
         if (objectListNode != NULL) {
             lightIntensity = std::max(ambientIntensity, light_get_tile(elevation, objectListNode->obj->tile));
+            if (useColored) {
+                light_get_tile_tint(elevation, objectListNode->obj->tile, ambientIntensity, &tintR, &tintG, &tintB);
+                trueColorSetLightTint(tintR, tintG, tintB);
+            }
         }
 
         while (objectListNode != NULL) {
@@ -909,6 +929,10 @@ void obj_render_pre_roof(Rect* rect, int elevation)
             }
 
             objectListNode = objectListNode->next;
+        }
+
+        if (useColored) {
+            trueColorResetLightTint();
         }
     }
 }
@@ -3858,6 +3882,103 @@ static int obj_connect_to_tile(ObjectListNode* node, int tile, int elevation, Re
     return 0;
 }
 
+static void classifyLightEmitterColor(const Object* obj, int* outR, int* outG, int* outB)
+{
+    // Default warm tungsten lamp light.
+    int r = 256;
+    int g = 236;
+    int b = 198;
+
+    if (obj == NULL) {
+        *outR = r;
+        *outG = g;
+        *outB = b;
+        return;
+    }
+
+    if (obj == obj_dude) {
+        // Gentle warm-neutral carry light around the player so sprites stay natural.
+        *outR = 256;
+        *outG = 246;
+        *outB = 224;
+        return;
+    }
+
+    if ((obj->flags & OBJECT_TRANS_RED) != 0) {
+        *outR = 256;
+        *outG = 128;
+        *outB = 108;
+        return;
+    }
+
+    if ((obj->flags & OBJECT_TRANS_ENERGY) != 0) {
+        *outR = 136;
+        *outG = 214;
+        *outB = 256;
+        return;
+    }
+
+    int type = FID_TYPE(obj->fid);
+    if (type >= 0 && type < OBJ_TYPE_COUNT) {
+        const char* rawName = art_get_name(obj->fid);
+        if (rawName != NULL && rawName[0] != '\0') {
+            char lower[64];
+            size_t len = 0;
+            while (rawName[len] != '\0' && len + 1 < sizeof(lower)) {
+                unsigned char ch = static_cast<unsigned char>(rawName[len]);
+                lower[len] = (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch);
+                ++len;
+            }
+            lower[len] = '\0';
+
+            if (strstr(lower, "fire") != NULL || strstr(lower, "brz") != NULL
+                || strstr(lower, "torc") != NULL || strstr(lower, "camp") != NULL
+                || strstr(lower, "flar") != NULL || strstr(lower, "burn") != NULL
+                || strstr(lower, "flam") != NULL || strstr(lower, "expl") != NULL
+                || strstr(lower, "barr") != NULL || strstr(lower, "cand") != NULL
+                || strstr(lower, "bonf") != NULL) {
+                // Warm amber firelight.
+                r = 256;
+                g = 186;
+                b = 112;
+            } else if (strstr(lower, "slim") != NULL || strstr(lower, "goo") != NULL
+                || strstr(lower, "comp") != NULL || strstr(lower, "term") != NULL
+                || strstr(lower, "mon") != NULL || strstr(lower, "cons") != NULL
+                || strstr(lower, "crt") != NULL || strstr(lower, "rad") != NULL
+                || strstr(lower, "vat") != NULL || strstr(lower, "glow") != NULL
+                || strstr(lower, "tube") != NULL || strstr(lower, "panl") != NULL
+                || strstr(lower, "mach") != NULL) {
+                // Radioactive slime / Vault-Tec CRT emerald green.
+                r = 152;
+                g = 256;
+                b = 160;
+            } else if (strstr(lower, "ffld") != NULL || strstr(lower, "ener") != NULL
+                || strstr(lower, "elec") != NULL || strstr(lower, "plas") != NULL
+                || strstr(lower, "lasr") != NULL || strstr(lower, "forc") != NULL
+                || strstr(lower, "blue") != NULL || strstr(lower, "beam") != NULL
+                || strstr(lower, "coil") != NULL || strstr(lower, "arc") != NULL
+                || strstr(lower, "gen") != NULL) {
+                // Electric cyan-blue energy / forcefield light.
+                r = 140;
+                g = 214;
+                b = 256;
+            } else if (strstr(lower, "alrm") != NULL || strstr(lower, "red") != NULL
+                || strstr(lower, "neon") != NULL || strstr(lower, "sign") != NULL
+                || strstr(lower, "exit") != NULL || strstr(lower, "emer") != NULL
+                || strstr(lower, "warn") != NULL) {
+                // Crimson alarm / neon red light.
+                r = 256;
+                g = 134;
+                b = 114;
+            }
+        }
+    }
+
+    *outR = r;
+    *outG = g;
+    *outB = b;
+}
+
 // 0x47F30C
 static int obj_adjust_light(Object* obj, int a2, Rect* rect)
 {
@@ -3881,8 +4002,18 @@ static int obj_adjust_light(Object* obj, int a2, Rect* rect)
         return -1;
     }
 
+    int emitterR = 256;
+    int emitterG = 256;
+    int emitterB = 256;
+    classifyLightEmitterColor(obj, &emitterR, &emitterG, &emitterB);
+
     AdjustLightIntensityProc* adjustLightIntensity = a2 ? light_subtract_from_tile : light_add_to_tile;
     adjustLightIntensity(obj->elevation, obj->tile, obj->lightIntensity);
+    if (a2) {
+        light_subtract_color_from_tile(obj->elevation, obj->tile, obj->lightIntensity, emitterR, emitterG, emitterB);
+    } else {
+        light_add_color_to_tile(obj->elevation, obj->tile, obj->lightIntensity, emitterR, emitterG, emitterB);
+    }
 
     Rect objectRect;
     obj_bound(obj, &objectRect);
@@ -4495,6 +4626,11 @@ static int obj_adjust_light(Object* obj, int a2, Rect* rect)
 
                         if (v12) {
                             adjustLightIntensity(obj->elevation, tile, v28[index]);
+                            if (a2) {
+                                light_subtract_color_from_tile(obj->elevation, tile, v28[index], emitterR, emitterG, emitterB);
+                            } else {
+                                light_add_color_to_tile(obj->elevation, tile, v28[index], emitterR, emitterG, emitterB);
+                            }
                         }
                     }
                 }
@@ -4866,6 +5002,49 @@ static void obj_render_object(Object* object, Rect* rect, int light)
         }
         art_ptr_unlock(cacheEntry);
         return;
+    }
+
+    // Soft elliptical contact shadows under standing living critters and standing items.
+    // Clipped strictly to objectRect so walking/animations never leave stale shadow pixels.
+    if (object->tile != -1
+        && (object->flags & OBJECT_FLAT) == 0
+        && trueColorIsContactShadowsEnabled()
+        && trueColorMapIsTarget(back_buf)) {
+        if (type == OBJ_TYPE_CRITTER && !critter_is_dead(object) && !critter_is_prone(object)) {
+            int footX = object->sx + frameWidth / 2;
+            int footY = object->sy + frameHeight - 1;
+            int rx = std::clamp(frameWidth / 2 - 2, 8, 22);
+            int ry = std::clamp(rx * 38 / 100, 3, 7);
+            int centerY = footY - ry + 1;
+            int maxAlpha = (light * 108) >> 16;
+            trueColorMapDrawContactShadow(
+                footX,
+                centerY,
+                rx,
+                ry,
+                maxAlpha,
+                objectRect.ulx,
+                objectRect.uly,
+                objectRect.lrx,
+                objectRect.lry);
+        } else if (type == OBJ_TYPE_ITEM && frameWidth >= 10 && frameHeight >= 8) {
+            int footX = object->sx + frameWidth / 2;
+            int footY = object->sy + frameHeight - 1;
+            int rx = std::clamp(frameWidth / 2 - 1, 4, 10);
+            int ry = std::clamp(rx * 40 / 100, 2, 4);
+            int centerY = footY - ry + 1;
+            int maxAlpha = (light * 72) >> 16;
+            trueColorMapDrawContactShadow(
+                footX,
+                centerY,
+                rx,
+                ry,
+                maxAlpha,
+                objectRect.ulx,
+                objectRect.uly,
+                objectRect.lrx,
+                objectRect.lry);
+        }
     }
 
     if (type == 2 || type == 3) {

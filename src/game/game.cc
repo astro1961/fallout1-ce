@@ -225,6 +225,21 @@ int game_init(const char* windowTitle, bool isMapper, int font, int flags, int a
                 video_options.trueColorLighting = trueColorLighting;
             }
 
+            bool coloredLighting;
+            if (configGetBool(&resolutionConfig, "MAIN", "COLORED_LIGHTING", &coloredLighting)) {
+                video_options.coloredLighting = coloredLighting;
+            }
+
+            bool contactShadows;
+            if (configGetBool(&resolutionConfig, "MAIN", "CONTACT_SHADOWS", &contactShadows)) {
+                video_options.contactShadows = contactShadows;
+            }
+
+            bool emissiveBloom;
+            if (configGetBool(&resolutionConfig, "MAIN", "EMISSIVE_BLOOM", &emissiveBloom)) {
+                video_options.emissiveBloom = emissiveBloom;
+            }
+
             bool hdTextures;
             if (configGetBool(&resolutionConfig, "MAIN", "HD_TEXTURES", &hdTextures)) {
                 video_options.hdTextures = hdTextures;
