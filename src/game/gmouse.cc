@@ -2395,7 +2395,18 @@ void gmouse_remove_item_outline(Object* object)
 
 void gameMouseRefreshImmediately()
 {
+    // Rate-limit wait-cursor refreshes (~15 Hz) during map/DAT I/O so hardware
+    // VSync in renderPresent() never throttles disk reads to 1 frame per chunk.
+    static uint64_t lastRefreshTicks = 0;
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t now = SDL_GetPerformanceCounter();
+    if (freq > 0 && lastRefreshTicks != 0 && (now - lastRefreshTicks) < (freq / 15u)) {
+        return;
+    }
+
+    lastRefreshTicks = now;
     gmouse_bk_process();
+    SDL_PumpEvents();
     renderPresent();
 }
 

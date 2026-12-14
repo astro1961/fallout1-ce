@@ -940,7 +940,7 @@ int map_load_file(DB_FILE* stream)
     partyMemberPrepLoad();
     gmouse_disable_scrolling();
     gmouse_set_cursor(MOUSE_CURSOR_WAIT_PLANET);
-    db_register_callback(gameMouseRefreshImmediately, 8192);
+    db_register_callback(gameMouseRefreshImmediately, 131072);
     tile_disable_refresh();
     anim_stop();
     scr_disable();

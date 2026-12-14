@@ -414,10 +414,14 @@ static void interpretFadePaletteBK(unsigned char* oldPalette, unsigned char* new
                 }
 
                 setSystemPalette(palette);
+                SDL_PumpEvents();
                 renderPresent();
 
                 previousTime = time;
                 step += delta;
+            } else {
+                SDL_PumpEvents();
+                SDL_Delay(1);
             }
 
             if (shouldProcessBk) {
