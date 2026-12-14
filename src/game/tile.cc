@@ -593,6 +593,11 @@ static void refresh_mapper(Rect* rect, int elevation)
         rectToUpdate.lry - rectToUpdate.uly + 1,
         buf_full,
         0);
+    trueColorMapClearRect(
+        rectToUpdate.ulx,
+        rectToUpdate.uly,
+        rectToUpdate.lrx - rectToUpdate.ulx + 1,
+        rectToUpdate.lry - rectToUpdate.uly + 1);
 
     square_render_floor(&rectToUpdate, elevation);
     grid_render(&rectToUpdate, elevation);
@@ -1641,22 +1646,34 @@ void draw_grid(int tile, int elevation, Rect* rect)
     }
 
     if (obj_blocking_at(NULL, tile, elevation) != NULL) {
-        trans_buf_to_buf(tile_grid_blocked + 32 * (r.uly - y) + (r.ulx - x),
-            r.lrx - r.ulx + 1,
-            r.lry - r.uly + 1,
+        unsigned char* gridSrc = tile_grid_blocked + 32 * (r.uly - y) + (r.ulx - x);
+        int gridW = r.lrx - r.ulx + 1;
+        int gridH = r.lry - r.uly + 1;
+        trans_buf_to_buf(gridSrc,
+            gridW,
+            gridH,
             32,
             buf + buf_full * r.uly + r.ulx,
             buf_full);
+        if (trueColorMapIsTarget(buf)) {
+            trueColorMapClearTransMask(gridSrc, gridW, gridH, 32, r.ulx, r.uly);
+        }
         return;
     }
 
     if (obj_occupied(tile, elevation)) {
-        trans_buf_to_buf(tile_grid_occupied + 32 * (r.uly - y) + (r.ulx - x),
-            r.lrx - r.ulx + 1,
-            r.lry - r.uly + 1,
+        unsigned char* gridSrc = tile_grid_occupied + 32 * (r.uly - y) + (r.ulx - x);
+        int gridW = r.lrx - r.ulx + 1;
+        int gridH = r.lry - r.uly + 1;
+        trans_buf_to_buf(gridSrc,
+            gridW,
+            gridH,
             32,
             buf + buf_full * r.uly + r.ulx,
             buf_full);
+        if (trueColorMapIsTarget(buf)) {
+            trueColorMapClearTransMask(gridSrc, gridW, gridH, 32, r.ulx, r.uly);
+        }
         return;
     }
 

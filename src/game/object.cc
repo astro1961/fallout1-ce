@@ -2527,6 +2527,13 @@ void translucent_trans_buf_to_buf(unsigned char* src, int srcWidth, int srcHeigh
     int srcStep = srcPitch - srcWidth;
     int destStep = destPitch - srcWidth;
 
+    int mapX = 0;
+    int mapY = 0;
+    const bool useTc = trueColorMapContainsPtr(dest, &mapX, &mapY);
+    uint32_t* tcDst = useTc ? (trueColorMapGetPixels() + trueColorMapGetPitch() * mapY + mapX) : NULL;
+    int tcStep = useTc ? (trueColorMapGetPitch() - srcWidth) : 0;
+    unsigned char tintIndex = a9[7 * 256];
+
     for (int y = 0; y < srcHeight; y++) {
         for (int x = 0; x < srcWidth; x++) {
             // TODO: Probably wrong.
@@ -2536,12 +2543,30 @@ void translucent_trans_buf_to_buf(unsigned char* src, int srcWidth, int srcHeigh
 
             *dest = v2[v3];
 
+            if (useTc) {
+                if (v1 != 0) {
+                    uint32_t bgRgb = *tcDst;
+                    if ((bgRgb & 0xFF000000u) == 0u) {
+                        unsigned char br = 0;
+                        unsigned char bg = 0;
+                        unsigned char bb = 0;
+                        trueColorGetReferenceRgb(v3, &br, &bg, &bb);
+                        bgRgb = 0xFF000000u | (static_cast<uint32_t>(br) << 16) | (static_cast<uint32_t>(bg) << 8) | static_cast<uint32_t>(bb);
+                    }
+                    *tcDst = trueColorBlendTranslucent(bgRgb, tintIndex, v1, 0x10000);
+                }
+                tcDst++;
+            }
+
             src++;
             dest++;
         }
 
         src += srcStep;
         dest += destStep;
+        if (useTc) {
+            tcDst += tcStep;
+        }
     }
 }
 
@@ -4830,6 +4855,15 @@ static void obj_render_object(Object* object, Rect* rect, int light)
             frameWidth,
             back_buf + buf_full * objectRect.uly + objectRect.ulx,
             buf_full);
+        if (trueColorMapIsTarget(back_buf)) {
+            trueColorMapClearTransMask(
+                src,
+                objectWidth,
+                objectHeight,
+                frameWidth,
+                objectRect.ulx,
+                objectRect.uly);
+        }
         art_ptr_unlock(cacheEntry);
         return;
     }
