@@ -1253,10 +1253,9 @@ static void game_help()
                     false);
                 art_ptr_unlock(backgroundHandle);
 
+                ScopedPresentationCrop helpCrop(helpWindowX, helpWindowY, HELP_SCREEN_WIDTH, HELP_SCREEN_HEIGHT);
                 win_show(overlay);
                 win_show(win);
-
-                ScopedPresentationCrop helpCrop(helpWindowX, helpWindowY, HELP_SCREEN_WIDTH, HELP_SCREEN_HEIGHT);
 
                 while (get_input() == -1 && game_user_wants_to_quit == 0) {
                     sharedFpsLimiter.mark();

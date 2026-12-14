@@ -464,11 +464,6 @@ int SaveGame(int mode)
     ShowSlotList(0);
     DrawInfoBox(slot_cursor);
     win_draw(lsgwin);
-    ScopedPresentationCrop saveCrop(
-        (screenGetWidth() - LS_WINDOW_WIDTH) / 2,
-        (screenGetHeight() - LS_WINDOW_HEIGHT) / 2,
-        LS_WINDOW_WIDTH,
-        LS_WINDOW_HEIGHT);
     renderPresent();
 
     dbleclkcntr = 24;
@@ -975,11 +970,6 @@ int LoadGame(int mode)
     ShowSlotList(2);
     DrawInfoBox(slot_cursor);
     win_draw(lsgwin);
-    ScopedPresentationCrop loadCrop(
-        (screenGetWidth() - LS_WINDOW_WIDTH) / 2,
-        (screenGetHeight() - LS_WINDOW_HEIGHT) / 2,
-        LS_WINDOW_WIDTH,
-        LS_WINDOW_HEIGHT);
     dbleclkcntr = 24;
 
     int rc = -1;
@@ -1482,6 +1472,12 @@ static int LSGameStart(int windowType)
     win_register_button(lsgwin, 55, 87, 230, 353, -1, -1, -1, 502, NULL, NULL, NULL, BUTTON_FLAG_TRANSPARENT);
     text_font(101);
 
+    screenPushPresentationCrop(
+        (screenGetWidth() - LS_WINDOW_WIDTH) / 2,
+        (screenGetHeight() - LS_WINDOW_HEIGHT) / 2,
+        LS_WINDOW_WIDTH,
+        LS_WINDOW_HEIGHT);
+
     return 0;
 }
 
@@ -1489,6 +1485,7 @@ static int LSGameStart(int windowType)
 static int LSGameEnd(int windowType)
 {
     win_delete(lsgwin);
+    screenPopPresentationCrop();
     text_font(fontsave);
     message_exit(&lsgame_msgfl);
 

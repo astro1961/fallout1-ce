@@ -97,6 +97,7 @@ static CacheEntry* background_key;
 
 static std::vector<unsigned char> gMainMenuVanillaBackdrop;
 static bool gMainMenuHdBackdropActive = false;
+static bool gMainMenuCropActive = false;
 
 // 0x472F80
 int main_menu_create()
@@ -257,6 +258,10 @@ void main_menu_destroy()
         hdTexturesPopBackdrop();
         gMainMenuHdBackdropActive = false;
     }
+    if (gMainMenuCropActive) {
+        screenPopPresentationCrop();
+        gMainMenuCropActive = false;
+    }
     gMainMenuVanillaBackdrop.clear();
 
     if (main_window != -1) {
@@ -291,6 +296,11 @@ void main_menu_hide(bool animate)
         gMainMenuHdBackdropActive = false;
     }
 
+    if (gMainMenuCropActive) {
+        screenPopPresentationCrop();
+        gMainMenuCropActive = false;
+    }
+
     main_menu_is_hidden = true;
 }
 
@@ -305,9 +315,19 @@ void main_menu_show(bool animate)
         return;
     }
 
+    int mainMenuWindowX = (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2;
+    int mainMenuWindowY = (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2;
+
+    if (!gMainMenuCropActive) {
+        screenPushPresentationCrop(
+            mainMenuWindowX,
+            mainMenuWindowY,
+            MAIN_MENU_WINDOW_WIDTH,
+            MAIN_MENU_WINDOW_HEIGHT);
+        gMainMenuCropActive = true;
+    }
+
     if (!gMainMenuHdBackdropActive && !gMainMenuVanillaBackdrop.empty()) {
-        int mainMenuWindowX = (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2;
-        int mainMenuWindowY = (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2;
         gMainMenuHdBackdropActive = hdTexturesPushBackdrop(
             "art/intrface/mainmenu.png",
             mainMenuWindowX,
@@ -355,12 +375,6 @@ unsigned int main_menu_get_timeout()
 // 0x47341C
 int main_menu_loop()
 {
-    ScopedPresentationCrop menuCrop(
-        (screenGetWidth() - MAIN_MENU_WINDOW_WIDTH) / 2,
-        (screenGetHeight() - MAIN_MENU_WINDOW_HEIGHT) / 2,
-        MAIN_MENU_WINDOW_WIDTH,
-        MAIN_MENU_WINDOW_HEIGHT);
-
     in_main_menu = true;
 
     bool oldCursorIsHidden = mouse_hidden();
